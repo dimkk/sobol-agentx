@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentx:schema:telemetry-event:1",
+  "title": "AgentX Telemetry Event",
+  "description": "De-identified JSONL run record with fail-closed NOT_RUN to NOT_EVALUATED semantics and honest reasoning effort attribution.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "event_version",
+    "run_id",
+    "run_status",
+    "quality_verdict",
+    "grade",
+    "reasoning_effort_requested",
+    "effort_supported",
+    "effort_actual",
+    "tokens",
+    "task_cost_usd",
+    "iar",
+    "false_success"
+  ],
+  "properties": {
+    "event_version": {
+      "const": 1
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{8,64}$"
+    },
+    "scenario_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]{1,15}$"
+    },
+    "run_status": {
+      "enum": ["RUN", "NOT_RUN"]
+    },
+    "quality_verdict": {
+      "enum": ["PASS", "FAIL", "NOT_EVALUATED"]
+    },
+    "grade": {
+      "enum": ["LOW", "MID", "HIGH"]
+    },
+    "reasoning_effort_requested": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+    },
+    "effort_supported": {
+      "type": "boolean"
+    },
+    "effort_actual": {
+      "type": "string",
+      "pattern": "^([a-z][a-z0-9_-]{0,31}|not_supported)$"
+    },
+    "tokens": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["input", "output", "cached", "reasoning"],
+      "properties": {
+        "input": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "output": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cached": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reasoning": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "task_cost_usd": {
+      "type": "number",
+      "minimum": 0
+    },
+    "iar": {
+      "type": ["number", "null"],
+      "minimum": 0,
+      "maximum": 100
+    },
+    "false_success": {
+      "type": ["boolean", "null"]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {"run_status": {"const": "NOT_RUN"}},
+        "required": ["run_status"]
+      },
+      "then": {
+        "properties": {
+          "quality_verdict": {"const": "NOT_EVALUATED"}
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {"run_status": {"const": "RUN"}},
+        "required": ["run_status"]
+      },
+      "then": {
+        "properties": {
+          "quality_verdict": {"enum": ["PASS", "FAIL"]}
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {"quality_verdict": {"const": "NOT_EVALUATED"}},
+        "required": ["quality_verdict"]
+      },
+      "then": {
+        "properties": {
+          "iar": {"type": "null"},
+          "false_success": {"type": "null"}
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {"quality_verdict": {"enum": ["PASS", "FAIL"]}},
+        "required": ["quality_verdict"]
+      },
+      "then": {
+        "properties": {
+          "iar": {"type": "number"},
+          "false_success": {"type": "boolean"}
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {"effort_supported": {"const": false}},
+        "required": ["effort_supported"]
+      },
+      "then": {
+        "properties": {
+          "effort_actual": {"const": "not_supported"}
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {"effort_supported": {"const": true}},
+        "required": ["effort_supported"]
+      },
+      "then": {
+        "properties": {
+          "effort_actual": {
+            "not": {"const": "not_supported"}
+          }
+        }
+      }
+    }
+  ]
+}

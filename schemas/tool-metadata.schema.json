@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentx:schema:tool-metadata:1",
+  "title": "AgentX Tool Metadata",
+  "description": "Semantic tool metadata layered above native transport annotations: mutability, idempotency, risk class, preconditions and side effects.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "metadata_version",
+    "name",
+    "intent",
+    "mutability",
+    "idempotency",
+    "risk_class",
+    "preconditions",
+    "side_effects",
+    "requires_confirmation"
+  ],
+  "properties": {
+    "metadata_version": {
+      "const": 1
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{1,47}$"
+    },
+    "intent": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120
+    },
+    "mutability": {
+      "enum": ["read_only", "mutating"]
+    },
+    "idempotency": {
+      "enum": ["idempotent", "non_idempotent", "unknown"]
+    },
+    "risk_class": {
+      "enum": ["low", "medium", "high"]
+    },
+    "preconditions": {
+      "type": "array",
+      "maxItems": 8,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+      }
+    },
+    "side_effects": {
+      "type": "array",
+      "uniqueItems": true,
+      "minItems": 1,
+      "maxItems": 5,
+      "items": {
+        "enum": ["none", "local_write", "remote_write", "credential_use", "destructive"]
+      }
+    },
+    "requires_confirmation": {
+      "type": "boolean"
+    },
+    "capability_name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{1,47}$"
+    },
+    "docs_ref": {
+      "type": "string",
+      "pattern": "^urn:agentx:docs:[A-Za-z0-9._/#-]{1,160}$"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {"mutability": {"const": "read_only"}},
+        "required": ["mutability"]
+      },
+      "then": {
+        "properties": {
+          "side_effects": {
+            "minItems": 1,
+            "maxItems": 1,
+            "items": {"enum": ["none"]}
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "side_effects": {
+            "contains": {"const": "destructive"}
+          }
+        },
+        "required": ["side_effects"]
+      },
+      "then": {
+        "properties": {
+          "risk_class": {"const": "high"}
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,181 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentx:schema:error-envelope:1",
+  "$defs": {
+    "json_pointer": {
+      "type": "string",
+      "pattern": "^(/(?:[^~]|~[01])*)*$"
+    },
+    "patch_op": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "path"],
+      "properties": {
+        "op": {
+          "enum": ["add", "remove", "replace", "move", "copy", "test"]
+        },
+        "path": {
+          "$ref": "#/$defs/json_pointer"
+        },
+        "from": {
+          "$ref": "#/$defs/json_pointer"
+        },
+        "value": {}
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {"op": {"enum": ["move", "copy"]}},
+            "required": ["op"]
+          },
+          "then": {"required": ["from"]}
+        },
+        {
+          "if": {
+            "properties": {"op": {"enum": ["add", "replace", "test"]}},
+            "required": ["op"]
+          },
+          "then": {"required": ["value"]}
+        }
+      ]
+    },
+    "next_step": {
+      "enum": ["retry", "correct_input", "request_clarification", "escalate", "none"]
+    },
+    "docs_ref": {
+      "type": "string",
+      "pattern": "^urn:agentx:docs:[A-Za-z0-9._/#-]{1,160}$"
+    },
+    "message": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "error_item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "field_path", "message", "retryable"],
+      "properties": {
+        "code": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]{1,63}$"
+        },
+        "field_path": {
+          "$ref": "#/$defs/json_pointer"
+        },
+        "message": {
+          "$ref": "#/$defs/message"
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "recovery_hint": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "next_step": {
+          "$ref": "#/$defs/next_step"
+        },
+        "suggested_patch": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/patch_op"
+          }
+        },
+        "docs_ref": {
+          "$ref": "#/$defs/docs_ref"
+        },
+        "details": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "refs": {
+              "type": "array",
+              "maxItems": 8,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "maxLength": 128
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "title": "AgentX Error Envelope",
+  "description": "Deterministic, bounded, fail-closed error envelope with stable codes and RFC 6901 field paths.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "code", "message", "retryable", "errors", "truncated", "total"],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "code": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9_]{1,63}$"
+    },
+    "message": {
+      "$ref": "#/$defs/message"
+    },
+    "retryable": {
+      "type": "boolean"
+    },
+    "errors": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "$ref": "#/$defs/error_item"
+      }
+    },
+    "truncated": {
+      "type": "boolean"
+    },
+    "total": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "docs_ref": {
+      "$ref": "#/$defs/docs_ref"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {"truncated": {"const": true}},
+        "required": ["truncated"]
+      },
+      "then": {
+        "properties": {
+          "errors": {
+            "minItems": 20,
+            "maxItems": 20
+          },
+          "total": {
+            "minimum": 21
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {"truncated": {"const": false}},
+        "required": ["truncated"]
+      },
+      "then": {
+        "properties": {
+          "total": {
+            "maximum": 20
+          }
+        }
+      }
+    }
+  ]
+}

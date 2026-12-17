@@ -1,0 +1,455 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentx:schema:lifecycle-result:1",
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "opaque_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{8,128}$"
+    },
+    "message": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "docs_ref": {
+      "type": "string",
+      "pattern": "^urn:agentx:docs:[A-Za-z0-9._/#-]{1,160}$"
+    },
+    "next_step": {
+      "enum": ["retry", "correct_input", "request_clarification", "escalate", "none"]
+    },
+    "json_pointer": {
+      "type": "string",
+      "pattern": "^(/(?:[^~]|~[01])*)*$"
+    },
+    "patch_op": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "path"],
+      "properties": {
+        "op": {
+          "enum": ["add", "remove", "replace", "move", "copy", "test"]
+        },
+        "path": {
+          "$ref": "#/$defs/json_pointer"
+        },
+        "from": {
+          "$ref": "#/$defs/json_pointer"
+        },
+        "value": {}
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {"op": {"enum": ["move", "copy"]}},
+            "required": ["op"]
+          },
+          "then": {
+            "required": ["from"]
+          }
+        },
+        {
+          "if": {
+            "properties": {"op": {"enum": ["add", "replace", "test"]}},
+            "required": ["op"]
+          },
+          "then": {
+            "required": ["value"]
+          }
+        }
+      ]
+    },
+    "error_item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "field_path", "message", "retryable"],
+      "properties": {
+        "code": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]{1,63}$"
+        },
+        "field_path": {
+          "$ref": "#/$defs/json_pointer"
+        },
+        "message": {
+          "$ref": "#/$defs/message"
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "recovery_hint": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "next_step": {
+          "$ref": "#/$defs/next_step"
+        },
+        "suggested_patch": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/patch_op"
+          }
+        },
+        "docs_ref": {
+          "$ref": "#/$defs/docs_ref"
+        },
+        "details": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "refs": {
+              "type": "array",
+              "maxItems": 8,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "maxLength": 128
+              }
+            }
+          }
+        }
+      }
+    },
+    "error_envelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "code", "message", "retryable", "errors", "truncated", "total"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "code": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]{1,63}$"
+        },
+        "message": {
+          "$ref": "#/$defs/message"
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "errors": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/error_item"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "docs_ref": {
+          "$ref": "#/$defs/docs_ref"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {"truncated": {"const": true}},
+            "required": ["truncated"]
+          },
+          "then": {
+            "properties": {
+              "errors": {
+                "minItems": 20,
+                "maxItems": 20
+              },
+              "total": {
+                "minimum": 21
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {"truncated": {"const": false}},
+            "required": ["truncated"]
+          },
+          "then": {
+            "properties": {
+              "total": {
+                "maximum": 20
+              }
+            }
+          }
+        }
+      ]
+    },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_steps",
+        "max_retries",
+        "wall_time_s",
+        "steps_used",
+        "retries_used",
+        "elapsed_s",
+        "exhausted"
+      ],
+      "properties": {
+        "max_steps": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_retries": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "wall_time_s": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "steps_used": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "retries_used": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "elapsed_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "exhausted": {
+          "enum": ["none", "steps", "retries", "wall_time"]
+        }
+      }
+    },
+    "plan_handle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["plan_id", "document_sha256", "expected_revision", "idempotency_key"],
+      "properties": {
+        "plan_id": {
+          "type": "string",
+          "pattern": "^plan_[A-Za-z0-9._:-]{8,120}$"
+        },
+        "document_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/opaque_id"
+        }
+      }
+    },
+    "verify_check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "status"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.:-]{1,63}$"
+        },
+        "status": {
+          "enum": ["pass", "fail", "skipped", "not_run"]
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        }
+      }
+    },
+    "verify_report": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["passed", "checks", "not_run"],
+      "properties": {
+        "passed": {
+          "type": "boolean"
+        },
+        "checks": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/verify_check"
+          }
+        },
+        "not_run": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {"passed": {"const": true}},
+            "required": ["passed"]
+          },
+          "then": {
+            "properties": {
+              "not_run": {
+                "const": 0
+              },
+              "checks": {
+                "not": {
+                  "contains": {
+                    "anyOf": [
+                      {
+                        "properties": {"status": {"const": "fail"}},
+                        "required": ["status"]
+                      },
+                      {
+                        "properties": {"status": {"const": "not_run"}},
+                        "required": ["status"]
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "sha256", "uri"],
+      "properties": {
+        "kind": {
+          "enum": ["schema", "document", "diff", "report", "plan"]
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "uri": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      }
+    }
+  },
+  "title": "AgentX Lifecycle Result",
+  "description": "Typed result envelope for validate, plan, apply, rollback, verify and doctor phases with a finite budget state.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "phase", "status", "evaluation", "budget"],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "phase": {
+      "enum": ["validate", "plan", "apply", "rollback", "verify", "doctor"]
+    },
+    "status": {
+      "enum": ["ok", "error", "rejected", "needs_confirmation", "aborted_budget", "not_run"]
+    },
+    "evaluation": {
+      "enum": ["evaluated", "not_evaluated"]
+    },
+    "budget": {
+      "$ref": "#/$defs/budget"
+    },
+    "plan_handle": {
+      "$ref": "#/$defs/plan_handle"
+    },
+    "verify_report": {
+      "$ref": "#/$defs/verify_report"
+    },
+    "error": {
+      "$ref": "#/$defs/error_envelope"
+    },
+    "artifacts": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "$ref": "#/$defs/artifact"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {"status": {"const": "not_run"}},
+        "required": ["status"]
+      },
+      "then": {
+        "properties": {
+          "evaluation": {"const": "not_evaluated"}
+        }
+      }
+    },
+    {
+      "if": {
+        "allOf": [
+          {
+            "properties": {"phase": {"const": "plan"}},
+            "required": ["phase"]
+          },
+          {
+            "properties": {"status": {"const": "ok"}},
+            "required": ["status"]
+          }
+        ]
+      },
+      "then": {
+        "required": ["plan_handle"]
+      }
+    },
+    {
+      "if": {
+        "allOf": [
+          {
+            "properties": {"phase": {"enum": ["verify", "doctor"]}},
+            "required": ["phase"]
+          },
+          {
+            "properties": {"status": {"const": "ok"}},
+            "required": ["status"]
+          }
+        ]
+      },
+      "then": {
+        "required": ["verify_report"]
+      }
+    },
+    {
+      "if": {
+        "properties": {"status": {"enum": ["error", "rejected", "aborted_budget"]}},
+        "required": ["status"]
+      },
+      "then": {
+        "required": ["error"]
+      }
+    },
+    {
+      "if": {
+        "properties": {"status": {"const": "aborted_budget"}},
+        "required": ["status"]
+      },
+      "then": {
+        "properties": {
+          "budget": {
+            "properties": {
+              "exhausted": {"enum": ["steps", "retries", "wall_time"]}
+            }
+          }
+        }
+      }
+    }
+  ]
+}

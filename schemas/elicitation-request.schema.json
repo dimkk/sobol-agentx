@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentx:schema:elicitation-request:1",
+  "$defs": {
+    "question": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "prompt", "kind", "required"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,31}$"
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "kind": {
+          "enum": ["confirm", "select", "text"]
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "options": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 12,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          }
+        },
+        "rationale": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {"kind": {"const": "select"}},
+            "required": ["kind"]
+          },
+          "then": {
+            "required": ["options"]
+          }
+        },
+        {
+          "if": {
+            "properties": {"kind": {"enum": ["confirm", "text"]}},
+            "required": ["kind"]
+          },
+          "then": {
+            "not": {"required": ["options"]}
+          }
+        }
+      ]
+    }
+  },
+  "title": "AgentX Elicitation Request",
+  "description": "Optional formal clarification request for surfaces without native protocol elicitation; never requests secret material.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "elicitation_id",
+    "phase",
+    "reason_code",
+    "prompt",
+    "questions",
+    "secrets_requested"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "elicitation_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{8,64}$"
+    },
+    "phase": {
+      "enum": ["validate", "plan", "apply", "rollback", "verify", "doctor"]
+    },
+    "reason_code": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9_]{1,63}$"
+    },
+    "prompt": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 240
+    },
+    "tool_name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{1,47}$"
+    },
+    "field_path": {
+      "type": "string",
+      "pattern": "^(/(?:[^~]|~[01])*)*$"
+    },
+    "credential_ref": {
+      "type": "string",
+      "pattern": "^vault://[a-z0-9][a-z0-9-]{0,31}/[a-z0-9][a-z0-9-]{0,31}$"
+    },
+    "secrets_requested": {
+      "const": false
+    },
+    "questions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": {
+        "$ref": "#/$defs/question"
+      }
+    }
+  }
+}
