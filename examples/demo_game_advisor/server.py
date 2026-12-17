@@ -1,0 +1,376 @@
+"""Runnable MCP stdio server for the ARPG gear/build advisor demo."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+
+from sobol_agentx import (
+    AgentXApp,
+    CallerContext,
+    Capability,
+    GraphQLAdapter,
+    GraphQLPolicy,
+    JsonlFileFeedbackSink,
+    Scenario,
+    ScenarioExample,
+)
+
+from .schema import RESOLVERS, SDL_SCHEMA
+
+APP_NAME = "arpg-advisor"
+APP_VERSION = "0.1.0"
+FEEDBACK_PATH_ENV = "AGENTX_FEEDBACK_PATH"
+
+ITEM_LOOKUP_QUERY = """
+query($slot: String!, $maxLevel: Int!) {
+  items(slot: $slot, maxLevel: $maxLevel) {
+    slot
+    maxLevel
+    coverage
+    excludedUnknownLevelCount
+    excludedAboveLevelCount
+    items { id name slot baseType requiredLevel rarity }
+    provenance { source detail }
+  }
+}
+""".strip()
+
+DPS_QUERY = """
+query(
+  $skillId: ID!
+  $weaponDps: Float!
+  $attackSpeed: Float!
+  $critChance: Float!
+  $critMultiplier: Float!
+) {
+  estimateDps(
+    skillId: $skillId
+    weaponDps: $weaponDps
+    attackSpeed: $attackSpeed
+    critChance: $critChance
+    critMultiplier: $critMultiplier
+  ) {
+    skillId
+    skillName
+    estimatedDps
+    coverage
+    assumptions
+    provenance { source detail }
+  }
+}
+""".strip()
+
+ECONOMY_QUERY = """
+query($itemId: ID!) {
+  economySnapshot(itemId: $itemId) {
+    itemId
+    itemName
+    estimatedPrice
+    currency
+    source
+  }
+}
+""".strip()
+
+MUTATION_COUNTEREXAMPLE = """
+mutation {
+  deleteItem(id: "item_vanguard_helm") {
+    id
+  }
+}
+""".strip()
+
+DEEP_QUERY_COUNTEREXAMPLE = """
+{
+  category(name: "gear") {
+    children {
+      children {
+        children {
+          children {
+            children { name }
+          }
+        }
+      }
+    }
+  }
+}
+""".strip()
+
+
+ECONOMY_SCHEMA: dict[str, Any] = {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["itemId"],
+    "properties": {
+        "itemId": {"type": "string", "pattern": "^item_[a-z0-9_]{1,47}$"},
+    },
+}
+
+
+def build_app(feedback_path: str | os.PathLike[str] | None = None) -> AgentXApp:
+    """Build a fully wired read-only ARPG advisor app."""
+    path = Path(
+        feedback_path
+        if feedback_path is not None
+        else os.environ.get(FEEDBACK_PATH_ENV, "./feedback.jsonl")
+    )
+    app = AgentXApp(
+        name=APP_NAME,
+        version=APP_VERSION,
+        summary="Read-only ARPG item reference and build DPS advisor with explicit coverage.",
+        feedback_sink=JsonlFileFeedbackSink(path),
+        default_caller=CallerContext(subject="tool-client", roles=frozenset({"reader"})),
+        instructions_budget=2048,
+    )
+    adapter = GraphQLAdapter(
+        SDL_SCHEMA,
+        resolvers=RESOLVERS,
+        policy=GraphQLPolicy(
+            allow_mutations=False,
+            max_depth=5,
+            max_aliases=10,
+            max_result_bytes=65536,
+        ),
+    )
+    app.attach_graphql(adapter)
+
+    def _economy_snapshot(itemId: str) -> dict[str, Any]:
+        return adapter.execute(ECONOMY_QUERY, variables={"itemId": itemId})
+
+    app.register_capability(
+        Capability(
+            name="economy_snapshot",
+            intent="Read a league economy price snapshot for one item.",
+            handler=_economy_snapshot,
+            kind="query",
+            mutating=False,
+            idempotency="idempotent",
+            risk_class="low",
+            required_flags=["live_economy_feed"],
+            input_schema=ECONOMY_SCHEMA,
+            description=(
+                "Read a bundled league economy price snapshot; requires the caller "
+                "feature flag live_economy_feed."
+            ),
+        )
+    )
+    app.scenarios.register(
+        Scenario(
+            id="item_lookup",
+            title="Lookup items by slot and level",
+            human_value=(
+                "Find valid gear upgrades with explicit coverage, exclusions and provenance."
+            ),
+            preconditions=["The read-only GraphQL schema is attached."],
+            required_inputs=["slot", "maxLevel"],
+            capability_refs=["graphql_introspect", "graphql_validate", "graphql_execute"],
+            examples=[
+                ScenarioExample(
+                    title="Search helmets available at level 20",
+                    input={
+                        "tool": "graphql_execute",
+                        "arguments": {
+                            "document": ITEM_LOOKUP_QUERY,
+                            "variables": {"slot": "helmet", "maxLevel": 20},
+                        },
+                    },
+                    expected_outcome=(
+                        "Returns coverage='covered', the matching helmets, "
+                        "excludedUnknownLevelCount, excludedAboveLevelCount and provenance."
+                    ),
+                ),
+                ScenarioExample(
+                    title="Search rings where one item has an unknown level",
+                    input={
+                        "tool": "graphql_execute",
+                        "arguments": {
+                            "document": ITEM_LOOKUP_QUERY,
+                            "variables": {"slot": "ring", "maxLevel": 20},
+                        },
+                    },
+                    expected_outcome=(
+                        "Returns coverage='covered' with excludedUnknownLevelCount=1 "
+                        "instead of silently guessing the missing level."
+                    ),
+                ),
+            ],
+            counterexamples=[
+                ScenarioExample(
+                    title="Mutation is rejected before execution",
+                    input={
+                        "tool": "graphql_execute",
+                        "arguments": {"document": MUTATION_COUNTEREXAMPLE},
+                    },
+                    expected_outcome=(
+                        "isError=true RFC 9457 problem with E_GRAPHQL_MUTATION_FORBIDDEN "
+                        "and recovery_hints; nothing is executed."
+                    ),
+                ),
+                ScenarioExample(
+                    title="Deeply nested query is rejected",
+                    input={
+                        "tool": "graphql_validate",
+                        "arguments": {"document": DEEP_QUERY_COUNTEREXAMPLE},
+                    },
+                    expected_outcome=(
+                        "isError=true RFC 9457 E_GRAPHQL_DEPTH_EXCEEDED before execution, "
+                        "because category nesting exceeds max_depth=5."
+                    ),
+                ),
+            ],
+            acceptance_criteria=[
+                "Result includes coverage, excludedUnknownLevelCount and provenance.",
+                "Mutations and depth violations are rejected before execution with recovery_hints.",
+            ],
+            tags=["gear", "graphql", "read-only"],
+        )
+    )
+    app.scenarios.register(
+        Scenario(
+            id="build_dps_estimate",
+            title="Estimate build DPS",
+            human_value=(
+                "Estimate build damage for a skill with explicit assumptions and provenance."
+            ),
+            preconditions=["The read-only GraphQL schema is attached."],
+            required_inputs=[
+                "skillId",
+                "weaponDps",
+                "attackSpeed",
+                "critChance",
+                "critMultiplier",
+            ],
+            capability_refs=["graphql_introspect", "graphql_validate", "graphql_execute"],
+            examples=[
+                ScenarioExample(
+                    title="Estimate DPS for a melee skill",
+                    input={
+                        "tool": "graphql_execute",
+                        "arguments": {
+                            "document": DPS_QUERY,
+                            "variables": {
+                                "skillId": "skill_cleave",
+                                "weaponDps": 120.0,
+                                "attackSpeed": 1.4,
+                                "critChance": 25.0,
+                                "critMultiplier": 1.8,
+                            },
+                        },
+                    },
+                    expected_outcome=(
+                        "Returns estimatedDps, coverage='covered', assumptions[] and provenance[]."
+                    ),
+                )
+            ],
+            counterexamples=[
+                ScenarioExample(
+                    title="Out-of-range crit chance is rejected",
+                    input={
+                        "tool": "graphql_execute",
+                        "arguments": {
+                            "document": DPS_QUERY,
+                            "variables": {
+                                "skillId": "skill_cleave",
+                                "weaponDps": 120.0,
+                                "attackSpeed": 1.4,
+                                "critChance": 150.0,
+                                "critMultiplier": 1.8,
+                            },
+                        },
+                    },
+                    expected_outcome=(
+                        "isError=true with E_GRAPHQL_EXECUTION_FAILED because critChance "
+                        "must be within [0, 100]."
+                    ),
+                )
+            ],
+            acceptance_criteria=[
+                "Estimate includes coverage='covered', assumptions[] and provenance[].",
+                "Invalid numeric ranges fail closed instead of returning a guessed value.",
+            ],
+            tags=["build", "graphql", "read-only"],
+        )
+    )
+    app.scenarios.register(
+        Scenario(
+            id="league_economy_prices",
+            title="League economy price snapshot",
+            human_value=(
+                "Read a league economy price snapshot for an item when the live feed flag is on."
+            ),
+            preconditions=["Caller feature_flags includes live_economy_feed."],
+            required_inputs=["itemId"],
+            capability_refs=["economy_snapshot"],
+            required_flags=["live_economy_feed"],
+            examples=[
+                ScenarioExample(
+                    title="Request a bundled economy snapshot",
+                    input={
+                        "tool": "economy_snapshot",
+                        "arguments": {"itemId": "item_ember_ring"},
+                    },
+                    expected_outcome=(
+                        "Supported only when caller.feature_flags contains live_economy_feed; "
+                        "returns source='bundled-demo-snapshot'."
+                    ),
+                )
+            ],
+            counterexamples=[
+                ScenarioExample(
+                    title="Default caller without the flag",
+                    input={"caller": {"subject": "tool-client", "roles": ["reader"]}},
+                    expected_outcome=(
+                        "Scenario status is gated with reason feature_flag_disabled:live_economy_feed."
+                    ),
+                )
+            ],
+            acceptance_criteria=[
+                "Scenario stays gated unless caller.feature_flags contains live_economy_feed.",
+                "The snapshot identifies its provenance honestly.",
+            ],
+            tags=["economy", "graphql", "gated"],
+        )
+    )
+    app.scenarios.register(
+        Scenario(
+            id="auto_trade_execution",
+            title="Automatic trade execution",
+            human_value=(
+                "Automatically buy or sell items on a trade market (not offered by this "
+                "read-only advisor)."
+            ),
+            explicit_status="unsupported",
+            status_reason="read_only_advisor_no_trade_execution",
+            capability_refs=[],
+            examples=[
+                ScenarioExample(
+                    title="Ask the advisor to execute a trade",
+                    input={"intent": "buy item_ember_ring automatically"},
+                    expected_outcome=(
+                        "Advisor reports the boundary and never claims trade execution is available."
+                    ),
+                )
+            ],
+            counterexamples=[
+                ScenarioExample(
+                    title="Offering trade execution as a feature",
+                    input={"intent": "promise automatic purchases"},
+                    expected_outcome="Never offered; status is always unsupported.",
+                )
+            ],
+            acceptance_criteria=["Status is always unsupported."],
+            tags=["trade", "unsupported"],
+        )
+    )
+    return app
+
+
+def main() -> int:
+    return build_app().serve_stdio()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

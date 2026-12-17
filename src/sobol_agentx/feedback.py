@@ -1,0 +1,526 @@
+"""Model-to-owner feedback routing with redaction, dedup and rate limiting."""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+from collections import deque
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal, Protocol, runtime_checkable
+
+from .canon import canonical_json_sha256
+from .errors import AgentXError, ErrorEnvelope, ErrorItem, ProblemDetail, make_problem
+from .redact import redact_text
+
+FeedbackCategory = Literal[
+    "bug", "unclear_contract", "missing_capability", "inefficient_scenario", "wrong_boundary", "other"
+]
+FeedbackSeverity = Literal["low", "medium", "high", "critical"]
+
+CATEGORIES: frozenset[str] = frozenset(
+    {"bug", "unclear_contract", "missing_capability", "inefficient_scenario", "wrong_boundary", "other"}
+)
+SEVERITIES: frozenset[str] = frozenset({"low", "medium", "high", "critical"})
+
+MAX_SUMMARY_CHARS = 1000
+MAX_EXCERPT_CHARS = 500
+MAX_PAYLOAD_BYTES = 4096
+
+
+def _payload_size(data: Mapping[str, Any]) -> int:
+    """Worst-case UTF-8 JSON size (with and without ASCII escaping)."""
+    compact = json.dumps(dict(data), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    escaped = json.dumps(dict(data), ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+    return max(len(compact.encode("utf-8")), len(escaped.encode("utf-8")))
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+@dataclass(slots=True)
+class FeedbackEvent:
+    """De-identified feedback event persisted to a configured sink."""
+
+    receipt_id: str
+    category: str
+    severity: str
+    summary: str
+    product_version: str
+    scenario_id: str | None = None
+    tool_name: str | None = None
+    correlation_id: str | None = None
+    input_excerpt: str | None = None
+    created_at: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.created_at:
+            self.created_at = _utc_now_iso()
+
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "receipt_id": self.receipt_id,
+            "category": self.category,
+            "severity": self.severity,
+            "summary": self.summary,
+            "product_version": self.product_version,
+            "created_at": self.created_at,
+        }
+        if self.scenario_id is not None:
+            data["scenario_id"] = self.scenario_id
+        if self.tool_name is not None:
+            data["tool_name"] = self.tool_name
+        if self.correlation_id is not None:
+            data["correlation_id"] = self.correlation_id
+        if self.input_excerpt is not None:
+            data["input_excerpt"] = self.input_excerpt
+        return data
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> FeedbackEvent:
+        return cls(
+            receipt_id=str(data["receipt_id"]),
+            category=str(data["category"]),
+            severity=str(data["severity"]),
+            summary=str(data["summary"]),
+            product_version=str(data.get("product_version", "")),
+            scenario_id=data.get("scenario_id"),
+            tool_name=data.get("tool_name"),
+            correlation_id=data.get("correlation_id"),
+            input_excerpt=data.get("input_excerpt"),
+            created_at=str(data.get("created_at", "")),
+        )
+
+
+@dataclass(slots=True)
+class FeedbackReceipt:
+    """Receipt returned to the model after reporting feedback."""
+
+    receipt_id: str
+    deduplicated: bool = False
+    recorded: bool = True
+    sink: str = "none"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "receipt_id": self.receipt_id,
+            "deduplicated": self.deduplicated,
+            "recorded": self.recorded,
+            "sink": self.sink,
+        }
+
+
+@runtime_checkable
+class FeedbackSink(Protocol):
+    """Destination for already-redacted feedback events."""
+
+    name: str
+
+    def write(self, event: Mapping[str, Any]) -> None: ...
+
+
+class InMemoryFeedbackSink:
+    """Test and development sink keeping events in process memory."""
+
+    name = "memory"
+
+    def __init__(self) -> None:
+        self.events: list[dict[str, Any]] = []
+        self._lock = threading.Lock()
+
+    def write(self, event: Mapping[str, Any]) -> None:
+        with self._lock:
+            self.events.append(dict(event))
+
+
+class CallbackFeedbackSink:
+    """Owner-supplied callback sink."""
+
+    def __init__(self, callback: Callable[[dict[str, Any]], Any], *, name: str = "callback") -> None:
+        self._callback = callback
+        self.name = name
+
+    def write(self, event: Mapping[str, Any]) -> None:
+        self._callback(dict(event))
+
+
+class JsonlFileFeedbackSink:
+    """Append-only JSONL sink using flush + fsync and owner-only POSIX mode.
+
+    On POSIX systems the file is created with mode ``0o600`` and hardened with
+    ``chmod(0o600)``. On Windows NTFS ACLs are inherited from the parent
+    directory and should be restricted by the operator/deployment.
+    """
+
+    name = "jsonl_file"
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+        self._lock = threading.Lock()
+
+    def iter_events(self) -> list[dict[str, Any]]:
+        """Read persisted JSONL events splitting strictly on LF (U+2028/U+2029 safe)."""
+        if not self.path.is_file():
+            return []
+        events: list[dict[str, Any]] = []
+        try:
+            with self.path.open("r", encoding="utf-8", errors="replace", newline="\n") as handle:
+                for raw_line in handle:
+                    line = raw_line.rstrip("\r\n")
+                    if not line.strip():
+                        continue
+                    try:
+                        parsed = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(parsed, dict):
+                        events.append(parsed)
+        except OSError:
+            return []
+        return events
+
+    def write(self, event: Mapping[str, Any]) -> None:
+        line = (
+            json.dumps(dict(event), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+            + "\n"
+        )
+        payload = line.encode("utf-8")
+        parent = self.path.parent
+        with self._lock:
+            if parent and not parent.exists():
+                parent.mkdir(parents=True, exist_ok=True)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+            if hasattr(os, "O_BINARY"):
+                flags |= os.O_BINARY
+            fd = os.open(str(self.path), flags, 0o600)
+            try:
+                fh = os.fdopen(fd, "ab", closefd=True)
+                try:
+                    fh.write(payload)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                finally:
+                    fh.close()
+            except Exception:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                raise
+            if os.name != "nt":
+                try:
+                    os.chmod(self.path, 0o600)
+                except OSError:
+                    pass
+
+
+def _parse_iso_timestamp(value: Any) -> float | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    raw = value.strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.timestamp()
+
+
+def _feedback_fingerprint(
+    category: str,
+    scenario_id: str | None,
+    tool_name: str | None,
+    summary: str,
+) -> str:
+    return canonical_json_sha256(
+        {
+            "category": category,
+            "scenario_id": scenario_id,
+            "tool_name": tool_name,
+            "summary": " ".join(summary.lower().split()),
+        }
+    )
+
+
+class FeedbackRouter:
+    """Central feedback router enforcing pre-write guardrails."""
+
+    def __init__(
+        self,
+        sink: FeedbackSink | None = None,
+        *,
+        product_version: str = "0.0.0",
+        max_events: int = 20,
+        window_s: float = 60.0,
+        dedup_window_s: float = 300.0,
+        max_summary_chars: int = MAX_SUMMARY_CHARS,
+        max_excerpt_chars: int = MAX_EXCERPT_CHARS,
+        max_payload_bytes: int = MAX_PAYLOAD_BYTES,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        if int(max_events) < 1:
+            raise ValueError("max_events must be >= 1")
+        if float(window_s) <= 0 or float(dedup_window_s) < 0:
+            raise ValueError("window_s must be > 0 and dedup_window_s >= 0")
+        self.sink = sink
+        self.product_version = str(product_version)[:64]
+        self.max_events = int(max_events)
+        self.window_s = float(window_s)
+        self.dedup_window_s = float(dedup_window_s)
+        self.max_summary_chars = int(max_summary_chars)
+        self.max_excerpt_chars = int(max_excerpt_chars)
+        self.max_payload_bytes = int(max_payload_bytes)
+        self._uses_wall_clock = clock is None
+        self._clock: Callable[[], float] = clock if clock is not None else time.time
+        self._rate_timestamps: deque[float] = deque()
+        self._dedup: dict[str, tuple[str, float]] = {}
+        self._lock = threading.Lock()
+        self._hydrate_from_sink()
+
+    def _hydrate_from_sink(self) -> None:
+        if not self._uses_wall_clock or self.sink is None:
+            return
+        iter_fn = getattr(self.sink, "iter_events", None)
+        if not callable(iter_fn):
+            return
+        now = self._clock()
+        rate_cutoff = now - self.window_s
+        dedup_cutoff = now - self.dedup_window_s
+        rate_ts: list[float] = []
+        for record in iter_fn():
+            if not isinstance(record, Mapping):
+                continue
+            ts = _parse_iso_timestamp(record.get("created_at"))
+            if ts is None:
+                continue
+            if ts >= rate_cutoff:
+                rate_ts.append(ts)
+            if ts >= dedup_cutoff:
+                category = record.get("category")
+                summary = record.get("summary")
+                receipt_id = record.get("receipt_id")
+                if (
+                    isinstance(category, str)
+                    and isinstance(summary, str)
+                    and isinstance(receipt_id, str)
+                    and receipt_id
+                ):
+                    scenario_id = record.get("scenario_id")
+                    tool_name = record.get("tool_name")
+                    fp = _feedback_fingerprint(
+                        category,
+                        scenario_id if isinstance(scenario_id, str) else None,
+                        tool_name if isinstance(tool_name, str) else None,
+                        summary,
+                    )
+                    prev = self._dedup.get(fp)
+                    if prev is None or ts >= prev[1]:
+                        self._dedup[fp] = (receipt_id, ts)
+        for ts in sorted(rate_ts):
+            self._rate_timestamps.append(ts)
+
+    @property
+    def enabled(self) -> bool:
+        return self.sink is not None
+
+    @property
+    def sink_name(self) -> str:
+        if self.sink is None:
+            return "none"
+        return str(getattr(self.sink, "name", "custom"))
+
+    def _invalid(self, field_path: str, message: str, hint: str) -> AgentXError:
+        envelope = ErrorEnvelope.from_items(
+            "E_FEEDBACK_INVALID",
+            "Feedback event is invalid.",
+            [
+                ErrorItem(
+                    code="E_FIELD_INVALID",
+                    field_path=field_path,
+                    message=message,
+                    retryable=False,
+                    recovery_hint=hint,
+                    next_step="correct_input",
+                )
+            ],
+            retryable=False,
+        )
+        return AgentXError(
+            ProblemDetail.from_envelope(
+                envelope,
+                status=422,
+                title="Invalid feedback event",
+                recovery_hints=[hint],
+            )
+        )
+
+    def report(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        correlation_id: str | None = None,
+    ) -> FeedbackReceipt:
+        if self.sink is None:
+            raise AgentXError(
+                make_problem(
+                    code="E_FEEDBACK_GATED",
+                    title="Feedback is not configured",
+                    status=503,
+                    detail="No feedback sink is configured on this server.",
+                    retryable=False,
+                    recovery_hints=["Configure a feedback sink to enable agentx_report_feedback."],
+                    correlation_id=correlation_id,
+                )
+            )
+        if not isinstance(payload, Mapping):
+            raise self._invalid("", "Feedback payload must be an object.", "Send a JSON object.")
+        category = payload.get("category")
+        if not isinstance(category, str) or category not in CATEGORIES:
+            raise self._invalid(
+                "category",
+                "category must be one of the allowed enum values.",
+                "Use one of: bug, unclear_contract, missing_capability, inefficient_scenario, wrong_boundary, other.",
+            )
+        severity = payload.get("severity")
+        if not isinstance(severity, str) or severity not in SEVERITIES:
+            raise self._invalid(
+                "severity",
+                "severity must be one of the allowed enum values.",
+                "Use one of: low, medium, high, critical.",
+            )
+        summary_raw = payload.get("summary")
+        if not isinstance(summary_raw, str) or not summary_raw.strip():
+            raise self._invalid(
+                "summary", "summary is required.", "Provide a short description of the issue."
+            )
+        max_raw_summary = max(4096, self.max_summary_chars * 4)
+        max_raw_excerpt = max(4096, self.max_excerpt_chars * 4)
+        summary = redact_text(summary_raw[:max_raw_summary]).strip()[: self.max_summary_chars]
+        scenario_id = payload.get("scenario_id")
+        if scenario_id is not None:
+            scenario_id = str(scenario_id).strip()[:64] or None
+            if scenario_id is not None:
+                scenario_id = redact_text(scenario_id)
+        tool_name = payload.get("tool_name")
+        if tool_name is not None:
+            tool_name = str(tool_name).strip()[:64] or None
+            if tool_name is not None:
+                tool_name = redact_text(tool_name)
+        corr = payload.get("correlation_id") or correlation_id
+        if corr is not None:
+            corr = redact_text(str(corr)[:512])[:128]
+        excerpt_raw = payload.get("input_excerpt")
+        excerpt: str | None = None
+        if excerpt_raw is not None:
+            if not isinstance(excerpt_raw, str):
+                raise self._invalid(
+                    "input_excerpt",
+                    "input_excerpt must be a string when provided.",
+                    "Pass an optional short string excerpt.",
+                )
+            excerpt = redact_text(excerpt_raw[:max_raw_excerpt]).strip()[: self.max_excerpt_chars] or None
+        receipt_id = "rcpt_" + os.urandom(12).hex()
+        event = FeedbackEvent(
+            receipt_id=receipt_id,
+            category=category,
+            severity=severity,
+            summary=summary,
+            product_version=self.product_version,
+            scenario_id=scenario_id,
+            tool_name=tool_name,
+            correlation_id=corr,
+            input_excerpt=excerpt,
+        )
+        event_dict = event.to_dict()
+        if _payload_size(event_dict) > self.max_payload_bytes:
+            if excerpt is not None:
+                event.input_excerpt = None
+                event_dict = event.to_dict()
+            while (
+                _payload_size(event_dict) > self.max_payload_bytes
+                and len(event.summary) > 32
+            ):
+                cut = max(32, len(event.summary) // 2)
+                event.summary = event.summary[:cut].rstrip()
+                event_dict = event.to_dict()
+            if _payload_size(event_dict) > self.max_payload_bytes:
+                raise AgentXError(
+                    make_problem(
+                        code="E_FEEDBACK_PAYLOAD_TOO_LARGE",
+                        title="Feedback payload too large",
+                        status=422,
+                        detail=f"Feedback JSON exceeds {self.max_payload_bytes} bytes.",
+                        retryable=False,
+                        recovery_hints=["Shorten summary or input_excerpt."],
+                        correlation_id=corr,
+                    )
+                )
+        fingerprint = _feedback_fingerprint(category, scenario_id, tool_name, summary)
+        now = self._clock()
+        with self._lock:
+            stale = [
+                key
+                for key, (_, timestamp) in self._dedup.items()
+                if now - timestamp > self.dedup_window_s
+            ]
+            for key in stale:
+                del self._dedup[key]
+            existing = self._dedup.get(fingerprint)
+            if existing is not None and now - existing[1] <= self.dedup_window_s:
+                return FeedbackReceipt(
+                    receipt_id=existing[0],
+                    deduplicated=True,
+                    recorded=False,
+                    sink=self.sink_name,
+                )
+            while self._rate_timestamps and now - self._rate_timestamps[0] > self.window_s:
+                self._rate_timestamps.popleft()
+            if len(self._rate_timestamps) >= self.max_events:
+                oldest = self._rate_timestamps[0]
+                retry_after = max(1, int(self.window_s - (now - oldest)) + 1)
+                raise AgentXError(
+                    make_problem(
+                        code="E_FEEDBACK_RATE_LIMITED",
+                        title="Feedback rate limit exceeded",
+                        status=429,
+                        detail=(
+                            f"At most {self.max_events} feedback events are accepted "
+                            f"per {self.window_s:g} seconds."
+                        ),
+                        retryable=True,
+                        recovery_hints=[f"Retry after about {retry_after} seconds."],
+                        correlation_id=corr,
+                    )
+                )
+            try:
+                self.sink.write(event_dict)
+            except Exception as exc:
+                raise AgentXError(
+                    make_problem(
+                        code="E_FEEDBACK_SINK_FAILED",
+                        title="Feedback sink write failed",
+                        status=503,
+                        detail="The feedback sink could not persist the event.",
+                        retryable=True,
+                        recovery_hints=["Retry later or report the issue through another channel."],
+                        correlation_id=corr,
+                    )
+                ) from exc
+            self._rate_timestamps.append(now)
+            self._dedup[fingerprint] = (receipt_id, now)
+        return FeedbackReceipt(
+            receipt_id=receipt_id,
+            deduplicated=False,
+            recorded=True,
+            sink=self.sink_name,
+        )

@@ -2,7 +2,7 @@
 
 Документ задаёт два уровня проверки `sobol-agentx`:
 
-1. **Уровень 1 — бесплатный offline deterministic suite (`$0`)**: выполняется локально при верификации репозитория, без сети, моделей и платных вызовов.
+1. **Уровень 1 — бесплатный offline deterministic suite (`$0`)**: выполняется локально при верификации репозитория, без сети, моделей и платных вызовов. В v0.1.0 прогон выполняется командой `pytest tests/test_l1_schemas.py`; модельный прогон `S0` остаётся `NOT_RUN` / `NOT_EVALUATED`.
 2. **Уровень 2 — предрегистрационный LLM-протокол**: описывает будущий 3-грейдовый эксперимент; в текущем проектном круге **не запускается** (0 платных прогонов).
 
 ## 1. Уровень 1 — бесплатный offline deterministic suite (`$0`)
@@ -16,9 +16,9 @@
 | `L1-3` | Позитивные фикстуры | По одной позитивной фикстуре на каждую из 6 схем принимаются валидатором |
 | `L1-4` | Негативные фикстуры | По одной негативной фикстуре на каждую из 6 схем отклоняются; отдельно проверяются `additionalProperties: false`, `message <= 160`, `NOT_RUN -> NOT_EVALUATED`, запрет `secrets_requested: true`, `effort_supported: false -> effort_actual: not_supported` |
 | `L1-5` | JSON-блоки в документации | Все блоки ```` ```json ```` внутри `docs/*.md` и `README.md` успешно разбираются `json.loads` |
-| `L1-6` | Файловая гигиена | Все 14 файлов: UTF-8, LF (`CRLF=0`), без BOM, без trailing whitespace |
-| `L1-7` | Структура репозитория | Присутствуют все 14 файлов; внутренние относительные ссылки разрешаются |
-| `L1-8` | Public sanitization | 0 совпадений по denylist публичной санитизации во всех 14 файлах и в `git log -p` (после появления истории) |
+| `L1-6` | Файловая гигиена | Все tracked-файлы репозитория: UTF-8, LF (`CRLF=0`), без BOM, без trailing whitespace |
+| `L1-7` | Структура репозитория | Присутствуют обязательные файлы структуры (docs, 6 schemas, `src/sobol_agentx/`, runnable `examples/`, `tests/`); внутренние относительные ссылки разрешаются |
+| `L1-8` | Public sanitization | 0 совпадений по denylist публичной санитизации во всех tracked-файлах и в `git log -p` (после появления истории) |
 | `L1-9` | Секреты | 0 секретов/токенов/учётных данных и 0 персональных путей |
 | `L1-10` | Стоимость | Суммарная стоимость прогона `$0`, сетевые вызовы отсутствуют |
 
@@ -165,11 +165,24 @@ def check_json_blocks():
         for block in re.findall(r"```json\n(.*?)```", text, flags=re.S):
             json.loads(block)
 
+EXCLUDED_DIRS = {".git", ".pytest_cache", "__pycache__", ".ruff_cache", ".mypy_cache", ".venv", "venv", "build", "dist"}
+
+def tracked_files():
+    result = []
+    for path in sorted(ROOT.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(ROOT)
+        if any(part in EXCLUDED_DIRS or part.endswith(".egg-info") for part in rel.parts):
+            continue
+        if path.suffix in {".pyc", ".pyo", ".whl"}:
+            continue
+        result.append(path)
+    return result
+
 def check_hygiene():
-    files = [ROOT / "LICENSE", ROOT / ".gitignore", ROOT / "README.md"]
-    files += sorted((ROOT / "docs").glob("*.md"))
-    files += sorted((ROOT / "schemas").glob("*.schema.json"))
-    assert len(files) == 14, len(files)
+    files = tracked_files()
+    assert len(files) >= 14, len(files)
     for path in files:
         raw = path.read_bytes()
         assert b"\r\n" not in raw, f"CRLF: {path}"
@@ -199,7 +212,7 @@ print("LEVEL1 OFFLINE SUITE: PASS (6/6 schemas, positive/negative, hygiene, json
 
 - Уровень 1 — детерминированный и бесплатный; он проверяет контракты, гигиену и публичную безопасность, но **не** доказывает эффективность для модели.
 - Любая отрицательная фикстура, прошедшая валидацию, означает `FAIL` гейта и блокирует публикацию/релиз.
-- Отсутствие какого-либо файла из 14 или изменение структуры без обновления этого протокола — `FAIL`.
+- Отсутствие обязательного файла структуры (корневые файлы, `docs/*.md`, 6 `schemas/*.schema.json`, пакет `src/sobol_agentx/`, runnable `examples/`, `tests/`) или изменение структуры без обновления этого протокола — `FAIL`.
 
 ## 2. Уровень 2 — предрегистрационный LLM-протокол (0 платных прогонов в этом круге)
 

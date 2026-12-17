@@ -1,11 +1,11 @@
 # Спецификация опционального пакета (`OPTIONAL-PACKAGE-SPEC.md`)
 
-Документ описывает Корзину C: крошечный опциональный Python-пакет `sobol_agentx` (рабочее имя, легко переименовывается). Пакет **не реализуется в этом круге**; здесь зафиксированы границы, сигнатуры, соответствие схемам 1:1 и объективный критерий, когда его вообще стоит реализовывать.
+Документ описывает Корзину C: крошечный опциональный Python-пакет `sobol-agentx` v0.1.0 (`import sobol_agentx`; рабочее имя, легко переименовывается). В v0.1.0 пакет реализован как installable/importable skeleton; здесь зафиксированы границы, сигнатуры, соответствие схемам 1:1 и объективный критерий полезности. Модельный прогон `S0` не выполнялся: `NOT_RUN` / `NOT_EVALUATED`.
 
 ## 1. Жёсткие ограничения пакета
 
 - Python `>= 3.11`.
-- **Stdlib-only core:** 0 обязательных внешних зависимостей. `jsonschema` допускается только как необязательный адаптер и не требуется для импорта ядра.
+- **Core-зависимости v0.1.0:** `pydantic>=2.7,<3`, `jsonschema>=4.18,<5`, `graphql-core>=3.2,<4` (готовые wheels без C-компиляции); `mcp>=1.6,<2` — только опциональный extra `[mcp-sdk]`; встроенный `sobol_agentx.mcp` не требует дополнительных зависимостей. Для импорта ядра не требуется сеть или внешние сервисы.
 - 0 демонов, 0 сетевых вызовов, 0 фоновых процессов, 0 встроенных HTTP-клиентов.
 - 0 промпт-инъекций: пакет не формирует и не инжектирует текст в промпт модели; телеметрия не инжектируется в промпт.
 - 0 доменной логики продуктов: никаких ролей доставки профилей, квот, policy packs, игровых или каталожных данных.
@@ -24,6 +24,13 @@
 | `sobol_agentx.canon` | `json_pointer`, `canonical_json_sha256` | RFC 6901 pointer и канонический SHA-256 JSON |
 
 Все dataclass-типы используют `slots=True` и предоставляют `to_dict()` / `from_dict()`; сериализация полей строго совпадает с именами в `schemas/*.schema.json`.
+
+### 2.0. Фактический состав v0.1.0 (`src/sobol_agentx/`)
+
+- `app.py` (`AgentXApp`), `scenarios.py` (`Scenario`, `ScenarioRegistry`, динамический статус), `capabilities.py` (`Capability`, `CapabilityRegistry`, `CallerContext`, `AuthPolicy`), `lifecycle.py` (`BudgetGuard`, `PlanHandle`, `VerifyReport`, `LifecycleResult`, `MutationLifecycle`), `graphql.py` (`GraphQLAdapter`, `GraphQLPolicy`), `feedback.py` (`FeedbackRouter`, `JsonlFileFeedbackSink`, `CallbackFeedbackSink`, `InMemoryFeedbackSink`), `metrics.py` (`MetricsCollector`, `TelemetryEvent`, `Tokens`), `errors.py` (`ProblemDetail` RFC 9457 + `ErrorEnvelope`), `schema.py` (`validate_document`, `load_bundled_schema`), `canon.py`, `redact.py`, `mcp/` (`protocol.py`, `server.py`, `client.py`).
+- `TelemetryEvent` живёт в `sobol_agentx.metrics` (модуль `sobol_agentx.telemetry` из ранней спецификации переименован без ломки JSON-схемы).
+- 6 канонических JSON-схем включены в wheel как package data (`sobol_agentx/schemas/*.schema.json`).
+- Offline-проверка v0.1.0: `pytest` (`L1-1..L1-10` — `PASS`, clean wheel install, E2E MCP stdio/in-memory на двух runnable demo, public-safe и coupling-скан); статус `S0` — `NOT_RUN` / `NOT_EVALUATED`.
 
 ### 2.1. Соотношение с reuse-first и Value-First (без нового runtime)
 

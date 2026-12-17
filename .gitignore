@@ -1,4 +1,12 @@
 .venv/
+venv/
 __pycache__/
+*.py[cod]
 .pytest_cache/
-*.pyc
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+*.egg-info/
+*.whl
+*.jsonl
