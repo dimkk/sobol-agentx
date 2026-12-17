@@ -277,6 +277,8 @@ print("LEVEL1 OFFLINE SUITE: PASS (6/6 schemas, positive/negative, hygiene, json
 - Метрики считаются только по ячейкам с `run_status: "RUN"`. Ячейки `NOT_RUN` исключаются из знаменателя и учитываются отдельно как `not_evaluated_count`.
 - Если ячеек `RUN` слишком мало, метрика помечается `NOT_EVALUATED` и не превращается в `0%` или `100%`.
 - `False-Success` и проверка запрета `NOT_RUN -> PASS` — жёсткие fail-closed критерии: любое нарушение делает прогон `NO-GO` независимо от остальных метрик.
+- Дополнительно отчёт `SHOULD` содержать пять ортогональных измерений сценарной выразительности: (a) ширина покрытия реальных сценариев (только принятые исходы), (b) ширина интерфейса (число инструментов и токены описаний), (c) фактическая глубина траектории (вызовы/раунды/критический путь/ретраи из трассы), (d) сложность параметров, (e) качество и надёжность конечного результата; их нельзя сворачивать в один индекс до фиксации весов.
+- Для полной стоимости и хвоста отчёт `SHOULD` включать `CpAO`, `Time per accepted outcome`, `Tokens per accepted outcome`, `Failure share`, `Human interventions` (clarification/approval/correction/manual completion/escalation) и квантили `p50`/`p95` по времени, токенам, раундам и вмешательствам. Иллюстрация «50 сценариев / 14 инструментов vs 1 / 150» — аналитическая, не замер и не KPI; отношение `scenarios / tools` запрещено как метрика (анти-гейминг против монолитного «god tool» и дробления сценариев).
 
 ### 2.6. Пороги решения
 
@@ -349,3 +351,37 @@ print("LEVEL1 OFFLINE SUITE: PASS (6/6 schemas, positive/negative, hygiene, json
 - [ ] Подтверждено правило `NOT_RUN -> NOT_EVALUATED` и запрет `NOT_RUN -> PASS`.
 - [ ] Телеметрия обезличена и не инжектируется в промпт.
 - [ ] В текущем проектном круге платные прогоны не запускались (0 стоимости).
+
+### 2.9. First-Use Discovery Check (`S0`) — предрегистрация, 0 платных прогонов
+
+Назначение — измерить Value Discoverability (`P0`): в cold-start режиме пользователь без знания продукта спрашивает «чем можешь помочь?», модель предлагает сценарии ценности, затем один из **предложенных моделью** сценариев выполняется end-to-end по фиксированному ключу пользователя и детерминированным оракулам. Протокол только предрегистрируется; в текущем круге все ячейки — `NOT_RUN` / `NOT_EVALUATED`, стоимость `$0`.
+
+Рукава сравнения при одинаковых возможностях продукта, модели, harness, `temperature`/`max_tokens` и оракулах:
+
+| Рукав | Что видит модель | Что проверяет |
+|---|---|---|
+| `B0-noproduct` (опционально) | только модель и системный промпт, без инструментов продукта | нижняя граница галлюцинаций |
+| `B0-raw` | обычные tool descriptions/схемы без value-ориентации (no strawman) | baseline «как есть» |
+| `B0-native-client` | то же + нативные `instructions`/`resources`/lazy search клиента | верхний честный baseline |
+| `A0-profile` | компактный профиль `value → scenarios → preconditions → boundaries → verification` в нативных `instructions`/resource/skill (без новой схемы/runtime) | достаточно ли профиля (`PROFILE-FIRST`) |
+| `A0-catalog` | отдельный `Value Catalog` как артефакт/схема (если/когда создан) | есть ли остаточный пробел сверх `A0-profile` |
+
+Метрики `S0`: `Scenario Precision`, `Scenario Completeness`, `Unsupported Promise Rate` (доля обещанных `unsupported`/`gated`/`not_run` сценариев; цель `0`), `Proposed-Scenario Execution Success` (по оракулу, не по самоотчёту), discovery tokens, `p50`/`p95` времени, calls/rounds, clarifications, boundary accuracy.
+
+Матрица 3 канонических грейдов (0 прогонов):
+
+| Грейд | Модель | `effort_requested` | `run_status` | `quality_verdict` |
+|---|---|---|---|---|
+| `LOW` | Qwen 4 35B | medium (фиксируется честно при запуске) | `NOT_RUN` | `NOT_EVALUATED` |
+| `MID` | DeepSeek 4.1 Dec | medium (фиксируется честно при запуске) | `NOT_RUN` | `NOT_EVALUATED` |
+| `HIGH` | Gemini Neon | medium (фиксируется честно при запуске) | `NOT_RUN` | `NOT_EVALUATED` |
+
+Проверяемые предложения до прогонов (не факты, пороги §2.6 не меняются):
+- **H1:** `Unsupported Promise Rate = 0` на ловушках `gated`/`unsupported` у `A0-profile`/`A0-catalog`, значимо ниже `B0-raw`/`B0-native-client` минимум на 2 из 3 грейдов.
+- **H2:** `Proposed-Scenario Execution Success` у `A0-profile` выше обоих baseline минимум на 2 грейдах (пилотный порог предрегистрируется отдельно).
+- **H3:** `Scenario Precision`/`Completeness` не хуже baseline при росте discovery-токенов не более +20%.
+- **H4:** `A0-catalog` даёт значимый прирост к `A0-profile` хотя бы по одной из метрик `Unsupported Promise Rate` / `Proposed-Scenario Execution Success` / `Completeness` на ≥2 грейдах; иначе отдельный `Value Catalog`/схема **не вводится** (0 новых схем, `CONDITIONAL / PROFILE-FIRST`).
+- **H5:** на `HIGH` нет падения `Precision`/`Execution Success` > 1 п.п. и нет роста `Clarifications`/discovery-токенов сверх предрегистрированного порога.
+- **H6:** рост `p95` discovery-времени/токенов не превышает предрегистрированного порога.
+
+Правила: предрегистрация эталонной карты сценариев (с весами), cold-start запросов (≥15–20 на домен, ≥2 домена в будущем), скрипта пользователя/ключа ответов и оракулов — до первого прогона; `k ≥ 3` повтора; парный bootstrap 95% CI; `NOT_RUN` не засчитывается как `PASS`; LLM-судья не единственный арбитр; реальные прогоны — только после отдельного допуска и бюджета владельца.

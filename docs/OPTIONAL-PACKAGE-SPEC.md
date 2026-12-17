@@ -25,6 +25,15 @@
 
 Все dataclass-типы используют `slots=True` и предоставляют `to_dict()` / `from_dict()`; сериализация полей строго совпадает с именами в `schemas/*.schema.json`.
 
+### 2.1. Соотношение с reuse-first и Value-First (без нового runtime)
+
+- **Корзина C не заменяет готовые OSS-средства:** eval-прогоны и телеметрия переиспользуют существующие harness (Inspect AI / Promptfoo) и стенд; `telemetry-event` — опциональный offline/dev конверт для воспроизводимости и fail-closed `NOT_RUN -> NOT_EVALUATED`, а не eval-движок и не промпт-инъекция.
+- **`errors` — профиль поверх RFC 9457 Problem Details:** `ErrorEnvelope` выравнивается по семантике с problem details и добавляет компактные поля `field_path`/`recovery_hint`/`retryable`/`next_step`; он не изобретает второй транспортный протокол ошибок.
+- **`capabilities` / `tool-metadata` — декларативный профиль:** при наличии нативного MCP `server/discover`/`tools/list`/`ToolAnnotations` и lazy search клиента они не дублируют discovery; дополнительные поля метаданных (`risk_class`/`preconditions`) вводятся только если потребляются детерминированной проверкой.
+- **`lifecycle` — условный контур:** для мутирующих/высокорисковых сценариев; для read-only сценариев не обязателен. Бюджеты — калибровка, а не универсальная норма.
+- **`elicitation`:** приоритет — нативный MCP `elicitation/create`; `elicitation-request.schema.json` (вне минимального ядра) применяется только там, где нативного механизма нет.
+- **`Value Catalog` не является модулем пакета:** по вердикту `CONDITIONAL / PROFILE-FIRST` профиль ценности/сценариев/границ размещается в нативных `instructions`/`resources`/`prompts` и `tools/list`; новая схема не добавляется по умолчанию (максимум 1 схема Draft 2020-12 только при доказанном остаточном пробеле в `S0`).
+
 ## 3. `sobol_agentx.errors`
 
 ### 3.1. Сигнатуры
