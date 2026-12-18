@@ -225,3 +225,27 @@ def test_live_transport_offline(monkeypatch):
     assert result["requests"][0]["request_id"] == "unit"
     assert result["human_value_accepted"] is None
     assert json.loads(requests[1]["messages"][-1]["content"])["data"]["decision"] == "hold"
+
+
+def test_http_server_handles_idle_preconnect_sockets():
+    import socket
+    from urllib.request import urlopen
+
+    server = serve("127.0.0.1", 0)
+    port = server.server_port
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    idle_sockets = []
+    try:
+        for _ in range(3):
+            idle_sockets.append(socket.create_connection(("127.0.0.1", port), timeout=2))
+        with urlopen(f"http://127.0.0.1:{port}/api/products", timeout=2) as response:
+            assert response.status == 200
+            assert response.headers.get("Connection") == "close"
+            assert len(json.loads(response.read())) >= 5
+    finally:
+        for sock in idle_sockets:
+            sock.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)

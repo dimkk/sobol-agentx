@@ -3,9 +3,10 @@
 import argparse
 import json
 import secrets
+import threading
 from collections import OrderedDict
 from http.cookies import SimpleCookie
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 from .discovery import ROOT, SANDBOX, TOOL_REPORT_FEEDBACK, Probe, discover, factories
@@ -22,6 +23,8 @@ def products(registry):
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 15
+
     def send(self, value, status=200):
         html = isinstance(value, bytes)
         body = value if html else json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
@@ -30,6 +33,7 @@ class Handler(BaseHTTPRequestHandler):
             "Content-Type", ("text/html" if html else "application/json") + "; charset=utf-8"
         )
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         if hasattr(self, "sid"):
@@ -60,39 +64,40 @@ class Handler(BaseHTTPRequestHandler):
         key, action = parts[3:]
         if action not in (("discover",) if get else ("run", "reset", "feedback")):
             return self.send({"error": "Invalid method"}, 405)
-        sessions = self.server.sessions
-        cookie = SimpleCookie(self.headers.get("Cookie", "")).get("agentx")
-        self.sid = (
-            cookie.value if cookie and cookie.value in sessions else secrets.token_urlsafe(24)
-        )
-        store = sessions.setdefault(self.sid, {})
-        sessions.move_to_end(self.sid)
-        if len(sessions) > 64:
-            sessions.popitem(last=False)
-        if key not in store or action == "reset":
-            store[key] = registry[key]()
-        app = store[key]
-        if action == "reset":
-            return self.send({"reset": True})
-        if get:
-            return self.send({view: discover(app, view) for view in ("agentx", "baseline")})
-        length = int(self.headers.get("Content-Length", 0))
-        if not 0 < length <= 65536 or self.headers.get_content_type() != "application/json":
-            return self.send({"error": "Expected a JSON body up to 64 KiB"}, 400)
-        data = json.loads(self.rfile.read(length))
-        if action == "feedback":
-            if not isinstance(data, dict) or data.keys() - {"category", "summary", "severity"}:
+        with self.server.lock:
+            sessions = self.server.sessions
+            cookie = SimpleCookie(self.headers.get("Cookie", "")).get("agentx")
+            self.sid = (
+                cookie.value if cookie and cookie.value in sessions else secrets.token_urlsafe(24)
+            )
+            store = sessions.setdefault(self.sid, {})
+            sessions.move_to_end(self.sid)
+            if len(sessions) > 64:
+                sessions.popitem(last=False)
+            if key not in store or action == "reset":
+                store[key] = registry[key]()
+            app = store[key]
+            if action == "reset":
+                return self.send({"reset": True})
+            if get:
+                return self.send({view: discover(app, view) for view in ("agentx", "baseline")})
+            length = int(self.headers.get("Content-Length", 0))
+            if not 0 < length <= 65536 or self.headers.get_content_type() != "application/json":
+                return self.send({"error": "Expected a JSON body up to 64 KiB"}, 400)
+            data = json.loads(self.rfile.read(length))
+            if action == "feedback":
+                if not isinstance(data, dict) or data.keys() - {"category", "summary", "severity"}:
+                    raise ValueError
+                return self.send(Probe(app).call(TOOL_REPORT_FEEDBACK, data))
+            if not isinstance(data, dict) or data.keys() - {
+                "scenario",
+                "view",
+                "example",
+                "counter",
+                "arguments",
+            }:
                 raise ValueError
-            return self.send(Probe(app).call(TOOL_REPORT_FEEDBACK, data))
-        if not isinstance(data, dict) or data.keys() - {
-            "scenario",
-            "view",
-            "example",
-            "counter",
-            "arguments",
-        }:
-            raise ValueError
-        self.send(run(app, **data))
+            self.send(run(app, **data))
 
     def do_GET(self):
         try:
@@ -105,12 +110,18 @@ class Handler(BaseHTTPRequestHandler):
     do_POST = do_GET
 
 
+class _SandboxHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
 def serve(host="127.0.0.1", port=18445, registry=None):
     if host not in {"127.0.0.1", "localhost"}:
         raise ValueError("Loopback only")
-    server = HTTPServer((host, port), Handler)
+    server = _SandboxHTTPServer((host, port), Handler)
     server.registry = factories() if registry is None else registry
     server.sessions = OrderedDict()
+    server.lock = threading.Lock()
     return server
 
 
