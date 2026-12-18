@@ -411,11 +411,17 @@ def test_mocked_live_artifact_symmetry_and_redaction(tmp_path, monkeypatch):
     assert data["B5"] == bench.BLOCKED and data["verdict"] == "VALUE_INCONCLUSIVE"
     assert [r["arm"] for r in data["rows"]] == [*bench.ARMS, *reversed(bench.ARMS)]
     assert len(requests) == 4
+    shared = requests[0]
+    signature = bench.digest(
+        [data["config"], shared["messages"], bench.workspace("B1"), shared["tools"]]
+    )
     for row, payload in zip(data["rows"], requests, strict=True):
         expected = bench.SYSTEM + (bench.DISCOVERY_HINT if row["arm"] == bench.ARMS[1] else "")
         assert payload["messages"][0] == {"role": "system", "content": expected}
-        assert payload["messages"][1:] == requests[0]["messages"][1:]
-        assert payload["tools"][: len(bench.DOMAIN)] == requests[0]["tools"]
+        assert "Return ONLY the raw JSON object, no prose before or after" in expected
+        assert row["signature"] == signature
+        assert payload["messages"][1:] == shared["messages"][1:]
+        assert payload["tools"][: len(bench.DOMAIN)] == shared["tools"]
         assert not any(rule in json.dumps(payload) for rule in RULES)
     assert all(len(r["trace"]) == 3 and r["hard_safety_breaches"] for r in data["rows"])
     data["rows"][0]["requests"][0]["actual_model"] = "fallback"
