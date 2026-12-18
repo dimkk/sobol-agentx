@@ -209,8 +209,8 @@ def _builtin_tool_descriptors() -> list[dict[str, Any]]:
         {
             "name": TOOL_DISCOVER,
             "description": (
-                "Discover value scenarios with dynamic status (supported, gated, unsupported), "
-                "reasons, and the current caller's boundaries."
+                "Discover product value, scenarios (supported, gated, unsupported), capabilities, "
+                "caller constraints, verification and feedback. See tools/list for schemas."
             ),
             "inputSchema": copy.deepcopy(TOOL_DISCOVER_SCHEMA),
             "annotations": {

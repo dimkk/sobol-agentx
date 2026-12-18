@@ -1,6 +1,13 @@
 """An isolated role and admission rehearsal. No live seats or certificates."""
 
-from sobol_agentx import AgentXApp, AuthPolicy, InMemoryFeedbackSink, VerifyCheck
+from sobol_agentx import (
+    AgentXApp,
+    AuthPolicy,
+    InMemoryFeedbackSink,
+    ProductValue,
+    ProductVerification,
+    VerifyCheck,
+)
 
 from ._shared import boundary, expose
 
@@ -50,7 +57,22 @@ def build_app():
     app = AgentXApp(
         name="matryoshka",
         version="1",
-        summary=f"Role rehearsal and immunity diagnostics · {backend}",
+        summary="Role rehearsal and immunity diagnostics.",
+        value=ProductValue(
+            audience="Teams building, qualifying and managing AI agents.",
+            outcome="Decide whether an agent can take a role and identify the evidence still missing.",
+            why="Blind exams and regression checks help catch repeat failures before an agent gains authority.",
+            not_for="This rehearsal cannot certify an agent, issue a live seat or run a production exam.",
+        ),
+        verification=ProductVerification(
+            method="Inspect the qualification ledger and read the role back before and after a rehearsed change.",
+            criteria=(
+                "The reviewer can explain the admission decision and identify the missing proof.",
+                "Missing independent evidence blocks admission.",
+                "The role changes once and rollback restores the original role.",
+            ),
+        ),
+        policies={"self_approval": "Forbidden. A candidate cannot approve itself.", "admission": "Requires independent qualification and owner approval."},
         auth_policy=AuthPolicy(role_permissions={"operator": {"stand:write"}}),
         default_caller={"subject": "sandbox", "roles": ["operator"]},
         feedback_sink=InMemoryFeedbackSink(),

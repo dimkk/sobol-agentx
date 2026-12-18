@@ -6,6 +6,7 @@ import re
 import xml.etree.ElementTree as ET
 import zlib
 
+from sobol_agentx import ProductValue, ProductVerification
 from sobol_agentx import ScenarioStep as Step
 
 from ..shared import TEXT, product, story, tool
@@ -198,7 +199,23 @@ def verify_craft_outcome(league, budget_divine, target, plan):
 
 def build_app():
     app = product(
-        PRODUCT_ID, "Decide how to improve a rare bow without losing its key mods or overspending."
+        PRODUCT_ID,
+        "Rare bow modifier and price analysis.",
+        value=ProductValue(
+            audience="Players comparing an upgrade with buying another bow.",
+            outcome="Choose a bounded craft or purchase within budget while preserving key modifiers.",
+            why="Checking slot limits and material prices first reduces the risk of losing a useful item.",
+            not_for="No automatic character import, trades or item changes.",
+        ),
+        verification=ProductVerification(
+            method="Validate the proposed plan against the build, slots, league prices and spending limit.",
+            criteria=(
+                "The player can compare both costs and identify when to stop.",
+                "The plan preserves key modifiers and respects the budget.",
+                "Unknown weights yield no invented hit rate.",
+            ),
+        ),
+        policies={"execution": "Advice only. The player decides whether to spend currency."},
     )
     tool(app, parse_item, text=TEXT)
     tool(app, decode_build_code, code=TEXT)
@@ -211,6 +228,7 @@ def build_app():
     story(
         app,
         "ARPG item crafting",
+        "Decide how to improve a rare bow without losing its key mods or overspending.",
         [
             Step(
                 "parse_item",

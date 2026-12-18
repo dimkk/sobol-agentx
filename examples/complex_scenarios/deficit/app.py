@@ -1,5 +1,6 @@
 """Immutable quota investigation. No scheduling or network access."""
 
+from sobol_agentx import ProductValue, ProductVerification
 from sobol_agentx import ScenarioStep as Step
 
 from ..shared import product, story, tool
@@ -70,13 +71,30 @@ def reconcile_usage():
 
 def build_app():
     app = product(
-        PRODUCT_ID, "Diagnose resource pressure and provide evidence for a feasible operator plan."
+        PRODUCT_ID,
+        "Read-only quota windows, route diagnostics and usage reconciliation.",
+        value=ProductValue(
+            audience="Operators investigating a spike in rejected model requests.",
+            outcome="Measure remaining headroom and explain which routes can be reopened.",
+            why="Separating stale observations from exhausted quota prevents unsafe retries.",
+            not_for="This investigation cannot change scheduling or price missing usage events.",
+        ),
+        verification=ProductVerification(
+            method="Compare hourly errors, reserve, probe age and route exclusions against reconciled requests.",
+            criteria=(
+                "The operator can justify a safe next action for each excluded route.",
+                "Stale observations require a refresh.",
+                "Missing usage leaves exact cost unknown.",
+            ),
+        ),
+        policies={"pacing_owner": "Pacer", "route_changes": "Recommendations only."},
     )
     for handler in (inspect_windows, inspect_probe, inspect_errors, explain_route, reconcile_usage):
         tool(app, handler)
     story(
         app,
         "ShadowPacer resource deficit investigation",
+        "Diagnose resource pressure and provide evidence for a feasible operator plan.",
         [
             Step(
                 "inspect_errors",

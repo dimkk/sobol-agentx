@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from .canon import canonical_json_bytes, json_pointer
+from .product import ProductValue, ProductVerification
 
 CAPABILITY_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,47}$")
 PRODUCT_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
@@ -357,6 +358,8 @@ class CapabilityRegistry:
         product: str,
         surface: str = "mcp",
         max_bytes: int = 2048,
+        value: ProductValue | None = None,
+        verification: ProductVerification | None = None,
     ) -> dict[str, Any]:
         if not PRODUCT_NAME_RE.match(product):
             raise ValueError(
@@ -370,21 +373,30 @@ class CapabilityRegistry:
         if not entries:
             raise ValueError("Cannot build a CapabilityIndex without enabled capabilities")
         total = len(entries)
+        header: dict[str, Any] = {"version": 1, "product": product, "surface": surface}
+        if value is not None or verification is not None:
+            header["version"] = 2
+            if value is not None:
+                header["value"] = value.to_dict()
+            if verification is not None:
+                header["verification"] = verification.to_dict()
         selected: list[dict[str, Any]] = []
         truncated = False
         for entry in entries[:48]:
             candidate = selected + [entry]
             document = {
-                "version": 1,
-                "product": product,
-                "surface": surface,
+                **header,
                 "capabilities": candidate,
                 "truncated": False,
                 "total": total,
             }
-            if len(canonical_json_bytes(document)) <= max_bytes or not selected:
+            if len(canonical_json_bytes(document)) <= max_bytes or (
+                not selected and header["version"] == 1
+            ):
                 selected = candidate
             else:
+                if not selected:
+                    raise ValueError("Index budget cannot hold metadata and one capability")
                 truncated = True
                 break
         if total > 48:
@@ -392,9 +404,7 @@ class CapabilityRegistry:
         if truncated and total < 2:
             truncated = False
         return {
-            "version": 1,
-            "product": product,
-            "surface": surface,
+            **header,
             "capabilities": selected,
             "truncated": truncated,
             "total": max(total, 1) if not truncated else total,

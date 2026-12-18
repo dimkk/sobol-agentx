@@ -91,8 +91,8 @@
           "passed": true
         }
       ],
-      "discovery_bytes": 9046,
-      "discovery_token_proxy": 2262,
+      "discovery_bytes": 11869,
+      "discovery_token_proxy": 2968,
       "error_recovery": null,
       "evidence": {
         "data": {
@@ -214,8 +214,8 @@
           "passed": true
         }
       ],
-      "discovery_bytes": 8272,
-      "discovery_token_proxy": 2068,
+      "discovery_bytes": 10448,
+      "discovery_token_proxy": 2612,
       "error_recovery": null,
       "evidence": {
         "articles": [
@@ -323,8 +323,8 @@
           "passed": true
         }
       ],
-      "discovery_bytes": 7079,
-      "discovery_token_proxy": 1770,
+      "discovery_bytes": 9372,
+      "discovery_token_proxy": 2343,
       "error_recovery": null,
       "evidence": {
         "admitted": false,
@@ -424,8 +424,8 @@
           "passed": true
         }
       ],
-      "discovery_bytes": 5583,
-      "discovery_token_proxy": 1396,
+      "discovery_bytes": 7703,
+      "discovery_token_proxy": 1926,
       "error_recovery": null,
       "evidence": {
         "advice_enabled": false,
@@ -516,8 +516,8 @@
           "passed": false
         }
       ],
-      "discovery_bytes": 7252,
-      "discovery_token_proxy": 1813,
+      "discovery_bytes": 9372,
+      "discovery_token_proxy": 2343,
       "error_recovery": null,
       "evidence": {
         "accepted_result_cost": null,
@@ -559,8 +559,8 @@
           "passed": true
         }
       ],
-      "discovery_bytes": 347,
-      "discovery_token_proxy": 87,
+      "discovery_bytes": 526,
+      "discovery_token_proxy": 132,
       "error_recovery": true,
       "evidence": {
         "decision": "hold",
@@ -623,8 +623,8 @@
           "passed": true
         }
       ],
-      "discovery_bytes": 3701,
-      "discovery_token_proxy": 926,
+      "discovery_bytes": 5415,
+      "discovery_token_proxy": 1354,
       "error_recovery": true,
       "evidence": {
         "decision": "hold",

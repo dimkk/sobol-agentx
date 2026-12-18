@@ -30,13 +30,11 @@
     }
     .bar,
     main {
-      max-width: 1550px;
       margin: auto;
       padding: 20px 3.5vw;
     }
     .bar,
-    .row,
-    nav {
+    .row {
       display: flex;
       align-items: center;
       gap: 12px;
@@ -76,11 +74,6 @@
     .tag,
     small {
       font-family: var(--mono);
-    }
-    #mode {
-      margin-left: auto;
-      color: #a6f9d8;
-      letter-spacing: 1px;
     }
     button,
     input,
@@ -122,15 +115,6 @@
       opacity: 0.55;
       cursor: default;
     }
-    #product {
-      min-width: 220px;
-      color: var(--ink);
-      font-weight: 600;
-    }
-    nav {
-      margin-left: auto;
-      gap: 4px;
-    }
     #about,
     .muted,
     label {
@@ -155,23 +139,15 @@
     .block {
       padding: 21px 24px;
     }
-    .block + .block {
-      border-top: 1px solid var(--line);
-    }
-    .kicker {
-      font: 600 12px var(--mono);
-      letter-spacing: 1.6px;
-      color: var(--teal);
-      text-transform: uppercase;
-      margin-bottom: 9px;
-    }
     #stories {
       display: grid;
+      grid-template-columns: minmax(0, 1fr);
       gap: 5px;
       margin-top: 14px;
     }
     #stories button {
       text-align: left;
+      flex-wrap: wrap;
       display: flex;
       gap: 8px;
       align-items: center;
@@ -204,10 +180,6 @@
     .fail {
       color: #9e342c;
       background: #ffedea;
-    }
-    #value {
-      font-size: 17px;
-      margin-bottom: 8px;
     }
     label {
       display: grid;
@@ -249,10 +221,6 @@
     }
     #result:empty {
       display: none;
-    }
-    #summary {
-      font-size: 17px;
-      font-weight: 600;
     }
     details {
       margin: 9px 0;
@@ -340,16 +308,10 @@
     }
     @media (max-width: 850px) {
       .grid {
-        grid-template-columns: 1fr;
-      }
-      nav {
-        margin: 0;
+        grid-template-columns: minmax(0, 1fr);
       }
       .block {
         padding: 16px;
-      }
-      #mode {
-        margin: 0;
       }
       .bar {
         padding-block: 14px;
@@ -359,10 +321,208 @@
       #fields {
         grid-template-columns: 1fr;
       }
-      nav button {
-        font-size: 12px;
-        padding: 9px 7px;
+    }
+    body {
+      overflow-wrap: anywhere;
+    }
+    main,
+    .bar,
+    #intro {
+      max-width: 1220px;
+    }
+    .bar {
+      padding-bottom: 12px;
+    }
+    .bar a {
+      margin-left: auto;
+      color: #b9d1cf;
+      font: 13px var(--mono);
+    }
+    #intro {
+      border: 0;
+      margin: 0 auto;
+      padding: 0 3.5vw 18px;
+    }
+    #intro summary {
+      font-size: clamp(16px, 2vw, 21px);
+      padding: 0;
+      color: #91efca;
+    }
+    #intro summary:hover {
+      background: none;
+      color: white;
+    }
+    #intro p {
+      color: #d5e6e3;
+      font-size: 14px;
+      padding: 6px 0 10px;
+    }
+    nav,
+    .columns {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+    nav {
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 6px;
+    }
+    nav a {
+      color: white;
+      text-decoration: none;
+      padding: 9px 10px;
+      font-weight: 600;
+      font-size: 14px;
+      background: #254248;
+      border-radius: 5px;
+    }
+    nav a:hover {
+      background: #335860;
+    }
+    nav span {
+      display: block;
+      font-size: 12px;
+      color: #c3dfd7;
+      font-weight: 400;
+    }
+    .heading label {
+      margin: 0;
+    }
+    #product {
+      font-size: 19px;
+      font-weight: 650;
+    }
+    #mode {
+      margin-left: auto;
+      color: var(--teal);
+      border: 1px solid #aacdc4;
+    }
+    #about {
+      margin: 6px 0 16px;
+    }
+    section {
+      margin: 0 0 18px;
+      scroll-margin-top: 12px;
+    }
+    h2 {
+      color: var(--teal);
+      margin-bottom: 13px;
+    }
+    #value {
+      border-top: 4px solid var(--teal);
+    }
+    #outcome {
+      font:
+        clamp(23px, 2.4vw, 32px)/1.2 Georgia,
+        serif;
+      max-width: 49ch;
+      margin-bottom: 20px;
+    }
+    .columns > div {
+      border-top: 1px solid var(--line);
+      padding-top: 10px;
+    }
+    .columns h3,
+    dt {
+      color: var(--teal);
+      font-weight: 650;
+      font-size: 14px;
+    }
+    #stories {
+      margin: 0;
+    }
+    #stories button {
+      min-width: 0;
+    }
+    #goal {
+      font-size: 17px;
+      font-weight: 600;
+    }
+    #reason {
+      color: #854000;
+    }
+    #result,
+    #flatResult,
+    #receipt,
+    #check,
+    #guidance {
+      margin-top: 12px;
+    }
+    #run {
+      margin: 10px 0;
+    }
+    #trace {
+      margin: 15px 25px;
+    }
+    #tools small {
+      font:
+        14px/1.5 "Segoe UI",
+        sans-serif;
+    }
+    #limits p {
+      margin: 6px 0;
+    }
+    #proof .tag {
+      display: inline-block;
+      margin-bottom: 10px;
+    }
+    dt {
+      float: left;
+      margin-right: 12px;
+    }
+    dd {
+      margin: 4px 0;
+    }
+    #inspector {
+      background: #e9efec;
+    }
+    #inspector details {
+      background: white;
+    }
+    #inspector .block p {
+      padding: 0;
+    }
+    label,
+    .grid > div {
+      min-width: 0;
+    }
+    @media (max-width: 950px) {
+      nav {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
       }
+    }
+    @media (max-width: 700px) {
+      .columns {
+        grid-template-columns: 1fr;
+      }
+      #mode {
+        margin-left: 0;
+      }
+      .heading label {
+        width: 100%;
+      }
+      #product {
+        min-width: 0;
+      }
+    }
+    @media (max-width: 500px) {
+      nav {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .bar a {
+        font-size: 11px;
+      }
+    }
+    .flow {
+      font: 13px var(--mono);
+      color: #c3dfd7;
+      gap: 5px 25px;
+    }
+    .flow strong {
+      color: #91efca;
+    }
+    #proof {
+      margin-top: 12px;
     }
   </style>
   <header>
@@ -376,60 +536,144 @@
         />
       </svg>
       <h1>AgentX <span>Explorer</span></h1>
-      <small id="mode"></small>
+      <a href="#inspector">Technical Inspector ↓</a>
     </div>
+    <details open id="intro">
+      <summary>
+        AgentX Explorer — Swagger + Storybook for MCP / AI-native products
+      </summary>
+      <p>
+        AgentX is a framework for delivering human value through AI inference.
+        It defines a standard contract for how products expose their value,
+        scenarios and capabilities to language models, and how the resulting
+        value is delivered and verified for the end user.
+      </p>
+      <div class="row flow">
+        <span>Traditional · Human ↔ Product</span
+        ><strong>LLM-first · Human ↔ Inference ↔ Product</strong>
+      </div>
+      <p>
+        <strong>Human Value</strong> asks who benefits and how they know it
+        worked. <strong>Inference Delivery</strong> shows how an LLM can get
+        there. Explore the contract and try a guided task in a safe sandbox or
+        replay.
+      </p>
+      <nav aria-label="The six parts of the AgentX contract">
+        <a href="#value">1. Value<span>Who benefits?</span></a>
+        <a href="#scenarios">2. Scenarios<span>What can I try?</span></a>
+        <a href="#capabilities"
+          >3. Capabilities<span>Which tools help?</span></a
+        >
+        <a href="#constraints"
+          >4. Constraints<span>What is off limits?</span></a
+        >
+        <a href="#verification">5. Verification<span>How do I check?</span></a>
+        <a href="#feedback">6. Feedback<span>How do I report a gap?</span></a>
+      </nav>
+    </details>
   </header>
   <main>
-    <div class="row">
-      <select id="product" aria-label="Product" style="width: auto"></select>
-      <nav>
-        <button id="baseline">Baseline MCP (flat tools)</button
-        ><button id="agentx">AgentX (LLM-first)</button>
-      </nav>
+    <div class="row heading">
+      <label>Product<select id="product"></select></label>
+      <small class="tag" id="mode"></small>
+      <button id="reset" type="button">Reset Sandbox</button>
     </div>
     <p id="about"></p>
     <p id="error" role="alert"></p>
-    <div class="grid">
-      <section>
-        <div class="block">
-          <div class="kicker">01 / Playground</div>
-          <h2 id="storyTitle">Value scenarios</h2>
-          <div id="stories"></div>
-        </div>
-        <div class="block">
-          <p id="value"></p>
-          <div id="reason"></div>
-          <label>Example<select id="example"></select></label>
-          <p class="muted" id="expected"></p>
-          <form id="form">
-            <div id="fields"></div>
-            <div class="row">
-              <button id="run">Run Scenario</button
-              ><button id="reset" type="button">Reset Sandbox</button>
-            </div>
-          </form>
-          <div id="criteria"></div>
-        </div>
-        <div class="block" id="result" aria-live="polite"></div>
+    <div id="contract" hidden>
+      <section id="value" class="block">
+        <h2>1. Value</h2>
+        <p id="outcome"></p>
+        <div class="columns" id="benefits"></div>
       </section>
-      <section>
-        <div class="block">
-          <div class="kicker">02 / Inspector</div>
-          <h2>Discovery &amp; Constraints</h2>
-          <div id="discovery"></div>
+      <section id="scenarios" class="block">
+        <h2>2. Scenarios</h2>
+        <div class="grid">
+          <div id="stories"></div>
+          <div>
+            <p id="goal"></p>
+            <p id="reason"></p>
+            <div id="guidance"></div>
+            <label>Example<select id="example"></select></label>
+            <p class="muted" id="expected"></p>
+            <form id="form">
+              <div id="fields"></div>
+              <button id="run">Run Scenario</button>
+            </form>
+            <div id="result" aria-live="polite"></div>
+            <div id="criteria"></div>
+          </div>
         </div>
-        <div class="block">
-          <h2>Execution Trace</h2>
+      </section>
+      <section id="capabilities" class="block">
+        <h2>3. Capabilities</h2>
+        <p class="muted">
+          Open a tool to inspect its input and any declared output schema.
+        </p>
+        <div id="tools"></div>
+      </section>
+      <section id="constraints" class="block">
+        <h2>4. Constraints</h2>
+        <div class="columns" id="access"></div>
+        <dl id="policies"></dl>
+        <div id="limits"></div>
+      </section>
+      <section id="verification" class="block">
+        <h2>5. Verification</h2>
+        <p>
+          A successful tool call ≠ delivered human value. Check the outcome
+          against the user's goal.
+        </p>
+        <div id="proof"></div>
+        <p id="check" class="muted" aria-live="polite"></p>
+      </section>
+      <section id="feedback" class="block">
+        <h2>6. Feedback</h2>
+        <p id="route"></p>
+        <form id="report" hidden>
+          <div class="row">
+            <label>Category<select id="category"></select></label>
+            <label>Severity<select id="severity"></select></label>
+          </div>
+          <label
+            >Describe the gap or defect without personal data or secrets
+            <input id="message" maxlength="1000" required pattern=".*\S.*" />
+          </label>
+          <button id="send">Send sandbox feedback</button>
+        </form>
+        <div id="action"></div>
+        <div id="receipt" aria-live="polite"></div>
+      </section>
+      <section class="block" id="inspector">
+        <h2>Technical Inspector</h2>
+        <details>
+          <summary>Execution Trace</summary>
           <p id="stats" class="muted"></p>
           <div id="trace"></div>
-        </div>
-        <div class="block">
-          <h2>S0 · Protocol microbenchmark</h2>
+        </details>
+        <details>
+          <summary>Baseline MCP vs AgentX</summary>
+          <div class="block">
+            <p id="comparison"></p>
+            <form id="flat">
+              <label>Flat MCP tool<select id="operation"></select></label>
+              <label>JSON arguments<textarea id="args"></textarea></label>
+              <button id="invoke">Run baseline tool</button>
+            </form>
+            <div id="flatResult" aria-live="polite"></div>
+          </div>
+        </details>
+        <details>
+          <summary>Raw JSON</summary>
+          <div id="raw"></div>
+        </details>
+        <details>
+          <summary>Protocol Microbenchmark S0</summary>
           <p class="muted">
             Six scripted tasks · protocol overhead only · no model calls
           </p>
           <div id="benchmark" class="scroll"></div>
-        </div>
+        </details>
       </section>
     </div>
   </main>
@@ -455,7 +699,6 @@
       specs,
       spec,
       story,
-      view = "agentx",
       readers = [],
       generation = 0;
     const product = () => $("product").value;
@@ -487,42 +730,112 @@
       $("stats").textContent =
         "Run an example to inspect requests and responses.";
     }
+    function fact(title, text) {
+      const item = node("div");
+      item.append(node("h3", title), node("p", text));
+      return item;
+    }
+    function bullets(items) {
+      const list = node("ul");
+      for (const item of items) list.append(node("li", item));
+      return list;
+    }
     function draw() {
       clear();
-      spec = specs[view];
+      spec = specs.agentx;
+      $("contract").hidden = false;
       $("mode").textContent = spec.mode;
       $("about").textContent =
         spec.summary +
         (replay
           ? " · Read-only recording. Start the local server to edit inputs."
           : "");
-      for (const v of ["agentx", "baseline"])
-        $(v).setAttribute("aria-pressed", v === view);
-      $("storyTitle").textContent =
-        view === "agentx" ? "Value scenarios" : "Flat tools";
-      const tools = node("details");
-      tools.append(
-        node("summary", "Tools & JSON Schemas · " + spec.tools.length),
-      );
-      for (const t of spec.tools)
-        tools.append(detail(t.name, t, t.description));
-      const panel = $("discovery");
-      panel.replaceChildren(tools);
-      if (view === "agentx") {
-        panel.append(
-          detail("Capabilities & permissions", {
-            caller: spec.caller,
-            capabilities: spec.capabilities,
-          }),
+      const value = spec.value;
+      $("outcome").textContent =
+        value?.outcome || "Product value has not been declared.";
+      $("benefits").replaceChildren();
+      if (value)
+        $("benefits").append(
+          fact("Who it helps", value.audience),
+          fact("Why it matters", value.why),
+          fact("Outside scope", value.not_for),
         );
-        if (spec.graphql) panel.append(detail("GraphQL schema", spec.graphql));
-        panel.append(
-          detail("Lifecycle & feedback", {
-            phases: spec.lifecycle,
-            feedback: spec.feedback,
-          }),
+      const tools = $("tools");
+      tools.replaceChildren();
+      const listed = new Set();
+      for (const cap of spec.capabilities) {
+        const phases = Object.values(spec.lifecycle[cap.name] || {});
+        const descriptors = spec.tools.filter(
+          (t) => t.name === cap.name || phases.includes(t.name),
+        );
+        if (!descriptors.length) continue;
+        for (const t of descriptors) listed.add(t.name);
+        tools.append(
+          detail(
+            phases.length ? cap.name + " · " + phases.join(", ") : cap.name,
+            { capability: cap, tools: descriptors },
+            cap.intent,
+          ),
         );
       }
+      // A plain MCP server can expose tools without an AgentX registry.
+      for (const t of specs.baseline.tools)
+        if (!listed.has(t.name)) tools.append(detail(t.name, t, t.description));
+      if (spec.graphql) tools.append(detail("GraphQL schema", spec.graphql));
+      if (!tools.childElementCount)
+        tools.append(node("p", "No product tools available to this caller."));
+      const constraints = spec.constraints;
+      $("access").replaceChildren(
+        fact("Current roles", constraints.roles?.join(", ") || "None listed"),
+        fact(
+          "Permissions",
+          constraints.permissions?.join(", ") || "None listed",
+        ),
+        fact(
+          "Feature flags",
+          constraints.feature_flags?.join(", ") || "None listed",
+        ),
+      );
+      $("policies").replaceChildren();
+      for (const [key, rule] of Object.entries(constraints.policies || {}))
+        $("policies").append(node("dt", key), node("dd", rule));
+      const limits = $("limits");
+      limits.replaceChildren();
+      for (const item of [...spec.scenarios, ...spec.capabilities]) {
+        const requirements = [
+          item.permission,
+          ...(item.required_permissions || []),
+          ...(item.required_flags || []),
+          ...(item.preconditions || []),
+          item.requires_confirmation && "Confirmation required",
+        ].filter(Boolean);
+        if (!item.reason && !requirements.length) continue;
+        const line = node("p");
+        line.append(
+          node("span", item.status, "tag " + item.status),
+          node("strong", " " + (item.title || item.name) + " · "),
+          [item.reason, ...requirements].filter(Boolean).join(" · "),
+        );
+        limits.append(line);
+      }
+      const v = spec.verification;
+      $("proof").replaceChildren();
+      if (v)
+        $("proof").append(
+          node("span", "Product evidence · " + v.status, "tag"),
+          fact("How to verify", v.method),
+          node("h3", "Acceptance criteria"),
+          bullets(v.criteria),
+          v.evidence.length
+            ? bullets(v.evidence)
+            : node("p", "No product-level evidence supplied."),
+        );
+      else $("proof").append(node("p", "No verification method declared."));
+      $("check").textContent =
+        "Run a scenario to see its separate example checks.";
+      drawFeedback();
+      drawBaseline();
+      $("raw").replaceChildren(raw(specs));
       $("stories").replaceChildren();
       for (const s of spec.scenarios) {
         const b = node("button", s.title);
@@ -532,48 +845,183 @@
       }
       if (spec.scenarios.length) select(spec.scenarios[0]);
       else {
+        story = null;
         $("run").disabled = true;
-        $("value").textContent = "No tools available for this caller.";
+        $("goal").textContent = "No scenarios available for this caller.";
         for (const id of [
           "fields",
           "criteria",
           "example",
           "expected",
           "reason",
+          "guidance",
         ])
           $(id).replaceChildren();
       }
     }
+    function drawFeedback() {
+      const f = spec.feedback;
+      const tool = spec.tools.find((t) => t.name === f?.action);
+      $("action").replaceChildren();
+      $("receipt").textContent = "No receipt yet.";
+      $("report").hidden = true;
+      $("message").value = "";
+      $("route").textContent = "Feedback is unavailable for this product.";
+      if (!tool) return;
+      $("action").append(
+        detail("FeedbackRouter · " + f.action, {
+          input: tool.inputSchema,
+          receipt: f.receipt,
+        }),
+      );
+      if (!f.enabled) return;
+      $("route").textContent =
+        "A person or model can report a bug or missing capability with " +
+        f.action +
+        ". Run a scenario to inspect its check receipt. A receipt acknowledges feedback only." +
+        (replay ? " This recording cannot send new reports." : "");
+      if (replay) return;
+      for (const key of ["category", "severity"]) {
+        $(key).replaceChildren();
+        for (const option of tool.inputSchema.properties[key].enum)
+          $(key).add(new Option(option, option));
+      }
+      $("report").hidden = false;
+      $("send").disabled = false;
+    }
+    function showReceipt(response) {
+      $("receipt").replaceChildren(
+        node(
+          "strong",
+          response.deduplicated
+            ? "Duplicate report"
+            : response.recorded
+              ? "Feedback recorded"
+              : "Feedback was not recorded",
+        ),
+        detail(
+          "Last response · " + (response.receipt_id || response.code),
+          response,
+        ),
+      );
+    }
+    $("report").onsubmit = async (e) => {
+      e.preventDefault();
+      const current = spec;
+      $("send").disabled = true;
+      try {
+        const result = await api("/api/products/" + product() + "/feedback", {
+          category: $("category").value,
+          severity: $("severity").value,
+          summary: $("message").value,
+        });
+        if (spec === current) showReceipt(result);
+      } catch (e) {
+        if (spec === current) $("receipt").textContent = e.message;
+      } finally {
+        if (spec === current) $("send").disabled = false;
+      }
+    };
+    function drawBaseline() {
+      const flat = specs.baseline;
+      $("comparison").textContent =
+        flat.tools.length +
+        " flat tools · " +
+        spec.scenarios.length +
+        " AgentX scenarios. Baseline calls use the same sandbox and permissions without scenario guidance or automatic feedback.";
+      $("operation").replaceChildren();
+      for (const s of flat.scenarios)
+        $("operation").add(new Option(s.title, s.id));
+      $("flat").hidden = !flat.scenarios.length;
+      $("args").disabled = replay;
+      $("invoke").textContent = replay
+        ? "Replay baseline tool"
+        : "Run baseline tool";
+      $("operation").onchange();
+    }
+    $("operation").onchange = () => {
+      const tool = specs.baseline.scenarios[$("operation").selectedIndex];
+      $("args").value = JSON.stringify(
+        tool?.examples[0].input.arguments || {},
+        null,
+        2,
+      );
+      $("flatResult").replaceChildren();
+      $("invoke").disabled = !tool;
+    };
+    $("flat").onsubmit = async (e) => {
+      e.preventDefault();
+      const current = spec,
+        id = $("operation").value;
+      $("invoke").disabled = true;
+      try {
+        const r = replay
+          ? bundle.runs[[product(), "baseline", id, "examples", 0].join("/")]
+          : await api("/api/products/" + product() + "/run", {
+              view: "baseline",
+              scenario: id,
+              arguments: JSON.parse($("args").value),
+            });
+        if (spec === current && id === $("operation").value) {
+          $("flatResult").replaceChildren(
+            raw(r.result),
+            detail("Baseline trace", r.trace),
+          );
+        }
+      } catch (e) {
+        if (spec === current) $("flatResult").textContent = e.message;
+      } finally {
+        if (spec === current) $("invoke").disabled = false;
+      }
+    };
     function select(s) {
       story = s;
       clear();
       [...$("stories").children].forEach((b, i) =>
         b.setAttribute("aria-pressed", spec.scenarios[i] === story),
       );
-      $("value").textContent = s.human_value;
+      $("goal").textContent = s.human_value;
       $("reason").textContent = s.reason || "";
+      $("guidance").replaceChildren();
       $("criteria").replaceChildren(
+        bullets(s.acceptance_criteria || []),
         detail("Scenario & acceptance criteria", s),
       );
       if (s.guidance?.steps?.length) {
-        const panel = node("section");
-        panel.append(node("h3", "Guidance"));
+        const panel = node("details");
+        panel.append(
+          node("summary", "Step-by-step guidance · " + s.guidance.steps.length),
+        );
         const list = node("ol");
         for (const step of s.guidance.steps) {
           const item = node("li");
           item.append(node("strong", step.action));
-          for (const key of ["inputs", "outputs", "clarify", "checks", "recovery"]) {
+          for (const key of [
+            "inputs",
+            "outputs",
+            "clarify",
+            "checks",
+            "recovery",
+          ]) {
             const value = step[key];
             if (value?.length)
-              item.append(node("div", key + " · " + (Array.isArray(value) ? value.join(", ") : value)));
+              item.append(
+                node(
+                  "div",
+                  key +
+                    " · " +
+                    (Array.isArray(value) ? value.join(", ") : value),
+                ),
+              );
           }
           for (const [condition, action] of Object.entries(step.branches || {}))
             item.append(node("div", condition + " → " + action));
           list.append(item);
         }
         panel.append(list);
-        if (s.guidance.gap_policy) panel.append(node("p", s.guidance.gap_policy));
-        $("criteria").append(panel);
+        if (s.guidance.gap_policy)
+          panel.append(node("p", s.guidance.gap_policy));
+        $("guidance").append(panel);
       }
       $("example").replaceChildren();
       for (const group of ["examples", "counterexamples"])
@@ -630,7 +1078,7 @@
             ["boolean", "integer", "number"].includes(schema.type)
           )
             v = JSON.parse(v);
-          if (nested) (obj.variables ??= {})[key] = v;
+          if (nested) (obj.variables ??= Object.create(null))[key] = v;
           else obj[key] = v;
         });
       }
@@ -644,10 +1092,7 @@
           for (const [k, v] of Object.entries(val)) field(k, v, {}, true);
         else field(key, val, props[key]);
       }
-      if (
-        view === "baseline" ||
-        (story.status === "supported" && !args.document)
-      )
+      if (story.status === "supported" && !args.document)
         for (const key of Object.keys(props))
           if (!(key in args)) field(key, undefined, props[key]);
     }
@@ -681,7 +1126,7 @@
       if (r.result.recovery_hints) {
         const help = node("p", r.result.recovery_hints.join(" "));
         box.append(help);
-        if (!replay && view === "agentx" && story.examples?.length) {
+        if (!replay && story.examples?.length) {
           const fix = node("button", "Load valid example");
           fix.onclick = () => {
             $("example").value = "examples/0";
@@ -690,6 +1135,13 @@
           box.append(fix);
         }
       }
+      if (r.receipt) showReceipt(r.receipt);
+      $("check").textContent =
+        "Last example · " +
+        story.title +
+        " · " +
+        (r.passed ? "Checks passed" : "Checks failed") +
+        " · Product evidence unchanged.";
       $("stats").textContent =
         r.trace.length +
         " steps · " +
@@ -754,23 +1206,20 @@
     async function load() {
       clear();
       $("run").disabled = true;
-      specs = null;
+      $("contract").hidden = true;
+      specs = spec = null;
+      const ticket = generation;
       const k = product(),
         data = replay
           ? bundle.specs[k]
           : await api("/api/products/" + k + "/discover");
-      if (k === product()) {
+      if (ticket === generation && k === product()) {
         specs = data;
         draw();
       }
     }
     $("example").onchange = fields;
     $("product").onchange = () => load().catch(error);
-    for (const v of ["agentx", "baseline"])
-      $(v).onclick = () => {
-        view = v;
-        if (specs) draw();
-      };
     $("form").onsubmit = async (e) => {
       e.preventDefault();
       clear();
@@ -781,9 +1230,9 @@
         $("run").disabled = true;
         if (!replay) for (const read of readers) read(args);
         const r = replay
-          ? bundle.runs[[product(), view, story.id, group, i].join("/")]
+          ? bundle.runs[[product(), "agentx", story.id, group, i].join("/")]
           : await api("/api/products/" + product() + "/run", {
-              view,
+              view: "agentx",
               scenario: story.id,
               counter: group === "counterexamples",
               example: Number(i),

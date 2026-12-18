@@ -15,6 +15,8 @@ from sobol_agentx import (
     Capability,
     InMemoryFeedbackSink,
     JsonlFileFeedbackSink,
+    ProductValue,
+    ProductVerification,
     Scenario,
     ScenarioExample,
     VerifyCheck,
@@ -308,10 +310,23 @@ def build_app(feedback_path: str | os.PathLike[str] | None = None, *, sandbox: b
     app = AgentXApp(
         name=APP_NAME,
         version=APP_VERSION,
-        summary=(
-            "Catalog editorial assistant with guarded plan/apply/verify/rollback updates "
-            "and role-based access control."
+        summary="Role-based catalog search and revision control.",
+        value=ProductValue(
+            audience="Editors and reviewers maintaining an article catalog.",
+            outcome="Review a draft, check the published revision and undo an incorrect update.",
+            why="Revision checks prevent an edit from silently overwriting another change.",
+            not_for="No publication to external channels or permission escalation.",
         ),
+        verification=ProductVerification(
+            method="Compare the plan with the saved revision, repeat apply and inspect the rollback.",
+            criteria=(
+                "The editor confirms the intended text and can recover the prior version.",
+                "Repeating apply produces one update.",
+                "A reader cannot publish.",
+                "Rollback restores the previous content.",
+            ),
+        ),
+        policies={"updates": "An authorized editor must use the planned revision."},
         feedback_sink=InMemoryFeedbackSink() if sandbox else JsonlFileFeedbackSink(path),
         default_caller=CallerContext(subject="default-reader", roles=frozenset({"reader"})),
         auth_policy=policy,

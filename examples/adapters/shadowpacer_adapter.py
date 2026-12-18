@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from sobol_agentx import AgentXApp, InMemoryFeedbackSink
+from sobol_agentx import AgentXApp, InMemoryFeedbackSink, ProductValue, ProductVerification
 
 from ._shared import boundary, expose
 
@@ -61,7 +61,22 @@ def build_app():
         name="shadowpacer",
         version="1",
         feedback_sink=InMemoryFeedbackSink(),
-        summary=f"Quota, routes and cost evidence · {backend} · Pacer owns pacing",
+        summary="Read-only route, quota and cost diagnostics.",
+        value=ProductValue(
+            audience="Operators of LLM traffic across multiple providers.",
+            outcome="Trace a route and see which quota and cost figures can be trusted.",
+            why="A shared execution layer connects quota telemetry, data loss prevention (DLP) policy and cost accounting to each route.",
+            not_for="This view sends no traffic, enforces no live DLP policy and cannot reschedule requests.",
+        ),
+        verification=ProductVerification(
+            method="Compare the route explanation with usage records and quota coverage.",
+            criteria=(
+                "The operator can identify the route and distinguish measured costs from gaps.",
+                "Route inspection makes zero model calls.",
+                "Missing records leave quota and cost unknown.",
+            ),
+        ),
+        policies={"pacing_owner": "Pacer", "routing": "Advisory only. No traffic is forwarded."},
     )
 
     def forecast(lane):

@@ -121,7 +121,7 @@ def run(target, scenario, view="agentx", example=0, counter=False, arguments=Non
             checks.extend(check_fields(result.get("data"), seed.get("checks", {})))
     passed = all(c["passed"] for c in checks)
     receipt = None
-    if spec["feedback"]:
+    if spec["feedback"] and spec["feedback"]["enabled"]:
         receipt = probe.call(
             TOOL_REPORT_FEEDBACK,
             {

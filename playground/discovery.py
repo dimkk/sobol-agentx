@@ -140,26 +140,13 @@ def discover(target, view="agentx"):
         phase, _, base = name.partition("_")
         if phase in ("plan", "apply", "verify", "rollback") and "plan_" + base in names:
             phases.setdefault(base, {})[phase] = name
-    capabilities = catalog.get("capability_index", {}).get("capabilities", [])
-    caller = None
-    if probe.view == "agentx" and probe.app:
-        app = probe.app
-        context = app.policy.resolve_caller(probe.caller, default=app.default_caller)
-        caller = context.to_dict()
-        capabilities = []
-        for cap in app.capabilities.all(include_disabled=True):
-            policy = app.policy.authorize(context, cap, {})
-            capabilities.append(
-                {
-                    **cap.to_tool_metadata(),
-                    "permission": cap.permission,
-                    "required_flags": cap.required_flags,
-                    "reason": policy.reason if cap.enabled else "disabled",
-                    "status": ("supported" if policy.allowed else "gated")
-                    if cap.enabled
-                    else "unsupported",
-                }
-            )
+    constraints = catalog.get("constraints", {})
+    capabilities = catalog.get(
+        "capabilities", catalog.get("capability_index", {}).get("capabilities", [])
+    )
+    feedback = None
+    if TOOL_REPORT_FEEDBACK in names:
+        feedback = catalog.get("feedback", {"action": TOOL_REPORT_FEEDBACK, "enabled": True})
     graphql = None
     if probe.view == "agentx" and "graphql_introspect" in names:
         graphql = probe.call("graphql_introspect", {}, discovery=True).get("data")
@@ -168,10 +155,14 @@ def discover(target, view="agentx"):
         "view": probe.view,
         "mode": SANDBOX,
         "capabilities": capabilities,
-        "caller": caller,
+        "contract_version": catalog.get("contract_version"),
+        "value": catalog.get("value"),
+        "verification": catalog.get("verification"),
+        "constraints": constraints,
+        "caller": constraints or None,
         "tools": tools,
         "scenarios": stories,
         "lifecycle": phases,
         "graphql": graphql,
-        "feedback": TOOL_REPORT_FEEDBACK in names,
+        "feedback": feedback,
     }

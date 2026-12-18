@@ -22,6 +22,7 @@ from .lifecycle import (
     MutationLifecycle,
 )
 from .metrics import MetricsCollector
+from .product import ProductValue, ProductVerification
 from .scenarios import Scenario, ScenarioRegistry
 
 _SCHEMA_URI = "https://json-schema.org/draft/2020-12/schema"
@@ -72,6 +73,9 @@ class AgentXApp:
         name: str,
         version: str,
         summary: str,
+        value: ProductValue | None = None,
+        verification: ProductVerification | None = None,
+        policies: Mapping[str, str] | None = None,
         feedback_sink: FeedbackSink | None = None,
         default_caller: CallerContext | Mapping[str, Any] | None = None,
         auth_policy: AuthPolicy | None = None,
@@ -87,6 +91,13 @@ class AgentXApp:
         self.name = name
         self.version = str(version)
         self.summary = str(summary).strip()
+        if value is not None and not isinstance(value, ProductValue):
+            raise ValueError("Expected ProductValue")
+        if verification is not None and not isinstance(verification, ProductVerification):
+            raise ValueError("Expected ProductVerification")
+        self.value = value
+        self.verification = verification
+        self.policies = dict(policies or {})
         self.scenarios = ScenarioRegistry()
         self.capabilities = CapabilityRegistry()
         self.policy = auth_policy or AuthPolicy()
@@ -226,12 +237,15 @@ class AgentXApp:
         )
         return self.lifecycle
 
-    def build_capability_index(self) -> dict[str, Any] | None:
+    def build_capability_index(self, *, compact: bool = False) -> dict[str, Any] | None:
+        """Emit v2 with product declarations, or compact v1 for legacy readers."""
         if not self.capabilities.all(include_disabled=False):
             return None
         return self.capabilities.build_capability_index(
             product=self.name,
             surface=self.surface,
+            value=None if compact else self.value,
+            verification=None if compact else self.verification,
         )
 
     def instructions(self, caller: CallerContext | Mapping[str, Any] | None = None) -> str:
@@ -245,13 +259,16 @@ class AgentXApp:
             header=header,
         )
 
-    def catalog(
+    def contract_summary(
         self,
         caller: CallerContext | Mapping[str, Any] | None = None,
         *,
         include_unavailable: bool = True,
         tag: str | None = None,
     ) -> dict[str, Any]:
+        """Six-part discovery. Join capabilities to tools/list and scenarios to detail by name/id."""
+        from .mcp.protocol import TOOL_REPORT_FEEDBACK
+
         resolved = self.policy.resolve_caller(caller, default=self.default_caller)
         data = self.scenarios.catalog(
             self.capabilities,
@@ -260,13 +277,57 @@ class AgentXApp:
             include_unavailable=include_unavailable,
             tag=tag,
         )
-        payload: dict[str, Any] = {
+        capabilities = []
+        for cap in self.capabilities.all():
+            decision = self.policy.authorize(resolved, cap, {})
+            status = "supported" if decision.allowed else "gated"
+            capabilities.append(
+                {
+                    **cap.to_tool_metadata(),
+                    "kind": cap.kind,
+                    "permission": cap.permission,
+                    "required_flags": list(cap.required_flags),
+                    "status": status if cap.enabled else "unsupported",
+                    "reason": decision.reason if cap.enabled else "disabled",
+                }
+            )
+        return {
+            "contract_version": 2,
+            "value": self.value.to_dict() if self.value else None,
+            "capabilities": capabilities,
+            "constraints": {
+                "roles": sorted(resolved.roles),
+                "permissions": sorted(resolved.permissions),
+                "feature_flags": sorted(resolved.feature_flags),
+                "policies": dict(self.policies),
+            },
+            "verification": self.verification.to_dict() if self.verification else None,
+            "feedback": {
+                "action": TOOL_REPORT_FEEDBACK,
+                "enabled": self.feedback_router.enabled,
+                "receipt": {
+                    "receipt_id": "string",
+                    "recorded": "boolean",
+                    "deduplicated": "boolean",
+                    "sink": "string",
+                },
+            },
             "product": self.name,
             "version": self.version,
             "summary": self.summary,
             **data,
         }
-        index = self.build_capability_index()
+
+    def catalog(
+        self,
+        caller: CallerContext | Mapping[str, Any] | None = None,
+        *,
+        include_unavailable: bool = True,
+        tag: str | None = None,
+    ) -> dict[str, Any]:
+        payload = self.contract_summary(caller, include_unavailable=include_unavailable, tag=tag)
+        # Keep the embedded v1 index for existing readers. Product fields are already above.
+        index = self.build_capability_index(compact=True)
         if index is not None:
             payload["capability_index"] = index
         return payload
