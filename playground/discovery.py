@@ -17,7 +17,7 @@ SANDBOX = "DETERMINISTIC_SANDBOX"
 def factories(root=ROOT / "examples"):
     """Only import trusted modules at startup. Never import from a request."""
     products = {}
-    for path in sorted([*root.glob("*/app.py"), *root.glob("adapters/*_adapter.py")]):
+    for path in sorted([*root.glob("**/app.py"), *root.glob("adapters/*_adapter.py")]):
         module = import_module(".".join(path.relative_to(root.parent).with_suffix("").parts))
         key = getattr(
             module,

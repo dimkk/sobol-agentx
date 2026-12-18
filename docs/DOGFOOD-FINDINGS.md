@@ -2,6 +2,8 @@
 
 ## Evidence from separate runs
 
+S0 is a **protocol_microbenchmark**. Its scripted calls measure protocol overhead. They cannot establish whether a model discovers useful scenarios or benefits from AgentX.
+
 The committed S0 and Pages recordings use the installed AgentX wheel, the optional GraphQL engine and isolated fixtures. A separate native smoke run used the installed Matryoshka package and an isolated ShadowPacer binary with a disposable profile. To repeat that run, install the optional package in the sandbox environment, set `AGENTX_SANDBOX_CLI` to a trusted local executable and run `python -m benchmarks.native_smoke`. The command refuses fixture results. The native evidence is in `benchmarks/native-smoke.json`.
 
 | Exercise | Observation | Consequence for AgentX |

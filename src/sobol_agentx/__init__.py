@@ -75,8 +75,10 @@ from .redact import REDACTED, redact_text, redact_value
 from .scenarios import (
     Scenario,
     ScenarioExample,
+    ScenarioGuidance,
     ScenarioRegistry,
     ScenarioResolution,
+    ScenarioStep,
 )
 from .schema import (
     SCHEMA_NAMES,
@@ -125,6 +127,8 @@ __all__ = [
     "ProblemDetail",
     "Scenario",
     "ScenarioExample",
+    "ScenarioGuidance",
+    "ScenarioStep",
     "ScenarioRegistry",
     "ScenarioResolution",
     "StdioMcpClient",
