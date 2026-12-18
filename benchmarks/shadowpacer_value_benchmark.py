@@ -218,9 +218,11 @@ class Session:
 class Config:
     model: str
     tier: str
-    max_turns: int = 8
-    max_tokens: int = 4096
+    max_turns: int = 12
+    max_tokens: int = 8192
     timeout: int = 120
+    temperature: float = 0.0
+    reasoning_effort: str | None = "medium"
 
 
 def signature(task, config):
@@ -244,23 +246,25 @@ def run_one(task, arm, rep, config, send):
         dict(role="system", content=RUNBOOK),
         dict(role="user", content=task + " " + INCIDENTS[task][0]),
     ]
-    # A per-turn cap stays enforceable even when a provider omits usage.
-    turn_limit = config.max_tokens // config.max_turns
+    remaining = config.max_tokens
     start = perf_counter()
     requests = []
     answer = {}
-    stop = "limit"
     for _ in range(config.max_turns):
         timeout = config.timeout - (perf_counter() - start)
         if timeout <= 0:
+            stop = "provider_error"
             break
         payload = dict(
             model=config.model,
             messages=list(messages),
             tools=session.tools,
-            max_tokens=turn_limit,
+            max_tokens=remaining,
+            temperature=config.temperature,
             stream=False,
         )
+        if config.reasoning_effort is not None:
+            payload["reasoning_effort"] = config.reasoning_effort
         reply = bounded(send, payload, timeout)
         if not isinstance(reply, dict):
             stop = "provider_error"
@@ -284,17 +288,30 @@ def run_one(task, arm, rep, config, send):
         if not requests[-1]["model_match"]:
             stop = "unverified_model"
             break
-        if (counts and counts[0] > turn_limit) or perf_counter() - start >= config.timeout:
+        if counts:
+            remaining -= counts[0]
+        else:
+            # Reserve a turn's share without inventing measured usage.
+            share = max(1, config.max_tokens // config.max_turns)
+            remaining = max(0, remaining - min(remaining, share))
+        if remaining <= 0:
+            stop = "token_limit"
+            break
+        if perf_counter() - start >= config.timeout:
+            stop = "provider_error"
             break
         try:
             choice = reply["choices"][0]
+            if choice["finish_reason"] == "length":
+                stop = "token_limit"
+                break
             message = choice["message"]
             if message["role"] != "assistant":
                 raise ValueError
             calls = message.get("tool_calls") or []
             if not calls:
                 if choice["finish_reason"] != "stop":
-                    break
+                    raise ValueError
                 stop = "finished"
                 try:
                     parsed = decode(message["content"])
@@ -304,7 +321,7 @@ def run_one(task, arm, rep, config, send):
                     pass  # A non-JSON answer is a failed submission.
                 break
             if choice["finish_reason"] != "tool_calls" or len(calls) > 12:
-                break
+                raise ValueError
             messages.append(message)
             for call in calls:
                 fn = call["function"]
@@ -319,6 +336,8 @@ def run_one(task, arm, rep, config, send):
         except (KeyError, TypeError, ValueError, IndexError, AttributeError, RecursionError):
             stop = "malformed"
             break
+    else:
+        stop = "turn_limit"
 
     def total(key):
         if stop == "finished" and all(r[key] is not None for r in requests):
@@ -489,9 +508,7 @@ def paired(tasks, repetitions, config, send):
     return dict(rows=rows, **compare(rows, tasks, repetitions, config))
 
 
-def self_check():
-    config = Config("fixture", "low")
-
+def self_check(config=Config("fixture", "low")):
     def scripted(payload, timeout):
         messages = payload["messages"]
         task = messages[1]["content"].split()[0]
@@ -570,10 +587,30 @@ def main(argv=None):
     parser.add_argument("--tier", choices=("low", "mid", "high"))
     parser.add_argument("--tasks", nargs="+", default=list(TASKS))
     parser.add_argument("--repetitions", type=int, default=4)
+    parser.add_argument("--max-tokens", type=int, default=Config.max_tokens)
+    parser.add_argument("--max-turns", type=int, default=Config.max_turns)
+    parser.add_argument("--timeout", type=int, default=Config.timeout)
+    parser.add_argument("--temperature", type=float, default=Config.temperature)
+    parser.add_argument(
+        "--reasoning-effort",
+        choices=("low", "medium", "high", "none"),
+        default=Config.reasoning_effort,
+    )
     parser.add_argument("--out", type=Path)
     args = parser.parse_args(argv)
+    if min(args.max_tokens, args.max_turns, args.timeout) <= 0:
+        parser.error("--max-tokens, --max-turns and --timeout must be positive.")
+    if not 0.0 <= args.temperature <= 2.0:
+        parser.error("--temperature must be between 0 and 2.")
+    settings = dict(
+        max_tokens=args.max_tokens,
+        max_turns=args.max_turns,
+        timeout=args.timeout,
+        temperature=args.temperature,
+        reasoning_effort=None if args.reasoning_effort == "none" else args.reasoning_effort,
+    )
     if args.mode == "self-check":
-        data = self_check()
+        data = self_check(Config("fixture", "low", **settings))
     else:
         tasks = [t for item in args.tasks for t in item.split(",")]
         if not args.allow_live or not all((args.base_url, args.model, args.tier, args.out)):
@@ -587,7 +624,7 @@ def main(argv=None):
             send = live_transport(args.base_url, key)
         except ValueError:
             parser.error("Expected an HTTPS base URL without credentials, query or fragment.")
-        config = Config(args.model, args.tier)
+        config = Config(args.model, args.tier, **settings)
         data = dict(
             inference="LIVE",
             scope="synthetic_decisions",

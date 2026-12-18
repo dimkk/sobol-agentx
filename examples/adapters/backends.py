@@ -1,6 +1,7 @@
 """Trusted startup bindings only. Neither URLs nor package names come from MCP."""
 
 import json
+import math
 import re
 from http.client import HTTPConnection, HTTPSConnection
 from importlib import import_module
@@ -150,21 +151,70 @@ class InstalledMatryoshka:
             return unavailable()
 
 
+def _unique_object(pairs):
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("Duplicate JSON field")
+    return data
+
+
+def _finite_number(text):
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("Non-finite JSON number")
+    return value
+
+
 class LoopbackShadowPacer:
     """Read-only control projection. No redirects, proxies, DNS or dynamic routes."""
 
-    def __init__(self, base_url: str, *, token: str):
+    def __init__(self, base_url: str, *, token: str | None = None):
         match = re.fullmatch(
             r"(https?)://(localhost|127\.0\.0\.1|\[::1\]):([1-9][0-9]{0,4})/?", base_url
         )
         if not match or int(match[3]) > 65535:
             raise ValueError("Expected a loopback origin with an explicit port")
-        if not re.fullmatch(r"[!-~]+", token):
-            raise ValueError("A read credential is required")
+        if token is not None and not re.fullmatch(r"[!-~]+", token):
+            raise ValueError("Invalid read credential")
         self._connection = HTTPSConnection if match[1] == "https" else HTTPConnection
         self._host = "::1" if match[2] == "[::1]" else "127.0.0.1"
         self._port = int(match[3])
         self._token = token
+
+    def _request(self, route, arguments=None):
+        conn = self._connection(self._host, self._port, timeout=3)
+        try:
+            headers = {"Authorization": "Bearer " + self._token} if self._token else {}
+            path = "/v1/control/" + route
+            if arguments is None:
+                conn.request("GET", path, headers=headers)
+            else:
+                headers["Content-Type"] = "application/json"
+                conn.request("POST", path, json.dumps(arguments).encode(), headers)
+            response = conn.getresponse()
+            if response.status != 200:
+                return None
+            raw = response.read(262145)
+            if len(raw) > 262144:
+                return None
+            data = json.loads(
+                raw.decode("utf-8"),
+                object_pairs_hook=_unique_object,
+                parse_constant=_finite_number,
+                parse_float=_finite_number,
+            )
+            if not isinstance(data, dict) or "error" in data:
+                return None
+            return data
+        except Exception:
+            return None
+        finally:
+            conn.close()
+
+    def pacer_telemetry(self) -> dict:
+        """Return a read-only snapshot to the trusted caller outside MCP."""
+        data = self._request("pacer/telemetry")
+        return data if data is not None else unavailable()
 
     def read(self, tool, arguments):
         routes = {
@@ -172,30 +222,17 @@ class LoopbackShadowPacer:
             "quota_forecast": "forecast",
             "harness_status": "harness/status",
         }
-        if tool not in routes:
+        if self._token is None or tool not in routes or not isinstance(arguments, dict):
             return unavailable()
         if tool == "explain_route":
             if set(arguments) not in ({"model"}, {"grade"}):
                 return unavailable()
         elif arguments and not (tool == "quota_forecast" and arguments == {"scope": "all"}):
             return unavailable()
-        conn = self._connection(self._host, self._port, timeout=3)
+        data = self._request(routes[tool], arguments)
+        if data is None:
+            return unavailable()
         try:
-            conn.request(
-                "POST",
-                "/v1/control/" + routes[tool],
-                json.dumps(arguments).encode(),
-                {"Authorization": "Bearer " + self._token, "Content-Type": "application/json"},
-            )
-            response = conn.getresponse()
-            if response.status != 200:
-                return unavailable()
-            raw = response.read(262145)
-            if len(raw) > 262144:
-                return unavailable()
-            data = json.loads(raw)
-            if "error" in data:
-                return unavailable()
             if tool == "explain_route":
                 if (
                     type(data["model_calls"]) is not int
@@ -226,5 +263,3 @@ class LoopbackShadowPacer:
             return {"backend": "control", **projection}
         except Exception:
             return unavailable()
-        finally:
-            conn.close()
