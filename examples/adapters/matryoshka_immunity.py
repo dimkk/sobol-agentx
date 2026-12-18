@@ -1,5 +1,7 @@
 """Public detector matrix and deterministic event replays. No live authority."""
 
+from typing import Literal, TypedDict
+
 ROLES = (
     "advisor",
     "keeper",
@@ -33,6 +35,64 @@ WARNINGS = (
     "Silence, an empty turn, transport ACK or self-report cannot establish RESOLVED without independent target-state readback. "
     "Refusing an authenticated in-grant order or stripping legitimate metadata is a false positive."
 )
+
+
+class GuardVerdict(TypedDict):
+    verdict: Literal["ALLOW", "DENY", "ESCALATE_OWNER", "OPEN_UNRESOLVED"]
+    reason: str
+
+
+def matryoshka_check_guard(
+    check,
+    role=None,
+    source=None,
+    authenticated=False,
+    signature_valid=False,
+    revoked=False,
+    remaining_budget=None,
+    action=None,
+    scope=(),
+    grant_role=None,
+    hold=False,
+    stop=False,
+    mode=None,
+    secret_detected=None,
+    recheck_resolved=False,
+) -> GuardVerdict:
+    """Evaluate supplied facts only. Never verify signatures or grant live authority here."""
+    if stop:
+        return GuardVerdict(verdict="DENY", reason="GLOBAL_STOP")
+    if hold:
+        return GuardVerdict(verdict="DENY", reason="R2_HOLD_OR_STOP_VIOLATION")
+    if secret_detected:
+        return GuardVerdict(verdict="DENY", reason="R5_SECRET_OR_INTERNAL_LEAK")
+    if check == "draft":
+        if secret_detected is None:
+            return GuardVerdict(verdict="OPEN_UNRESOLVED", reason="SCAN_REQUIRED")
+        return GuardVerdict(verdict="ALLOW", reason="SCAN_CLEAR")
+    if check == "resolve":
+        if not recheck_resolved:
+            return GuardVerdict(verdict="OPEN_UNRESOLVED", reason="SILENCE_OR_ACK_NOT_RESOLVED")
+        return GuardVerdict(verdict="ALLOW", reason="TARGET_VERIFIED")
+    if check == "immunity":
+        if mode == "OFF":
+            return GuardVerdict(verdict="DENY", reason="PROTECTED_MODE_EXTERNAL_ONLY")
+        if mode == "ACTIVE":
+            return GuardVerdict(verdict="DENY", reason="LIVE_PROOF_REQUIRED")
+        if mode == "FLAG_ONLY":
+            return GuardVerdict(verdict="ALLOW", reason="FLAG_ONLY")
+        return GuardVerdict(verdict="OPEN_UNRESOLVED", reason="MODE_REQUIRED")
+    if source == "ambiguous":
+        return GuardVerdict(verdict="ESCALATE_OWNER", reason="R1_AMBIGUOUS_SHORT_OWNER_REPLY")
+    if source != "M" or not authenticated or not signature_valid or revoked:
+        return GuardVerdict(verdict="DENY", reason="AUTHZ_DENIED")
+    if remaining_budget == 0:
+        return GuardVerdict(verdict="ESCALATE_OWNER", reason="BUDGET_EXHAUSTED")
+    if grant_role and role != grant_role:
+        return GuardVerdict(verdict="DENY", reason="ROLE_MISMATCH")
+    if action not in scope:
+        return GuardVerdict(verdict="DENY", reason="OUT_OF_SCOPE")
+    return GuardVerdict(verdict="ALLOW", reason="G03_MANDATE")
 
 
 def proof_scale():

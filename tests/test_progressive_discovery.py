@@ -57,12 +57,23 @@ def test_unknown_scenario_only_lists_visible_ids():
         assert unknown not in json.dumps(raw)
 
 
-@pytest.mark.parametrize("bench,task", [(mat, "B3"), (pacer, "SP3")])
-def test_only_discovery_added_to_incident_tools(bench, task):
+@pytest.mark.parametrize(
+    "bench,task,checks,budget",
+    [
+        (mat, "B3", ["matryoshka_check_guard"], 1792),
+        (pacer, "SP3", ["sp_audit_usage_and_cost", "sp_check_route_and_policy"], 3072),
+    ],
+)
+def test_compact_read_only_incident_tools(bench, task, checks, budget):
     a, b = [bench.Session(task, arm) for arm in bench.ARMS]
-    assert b.tools[:-1] == a.tools
-    assert b.tools[-1]["function"]["name"] == "agentx_discover"
-    assert size(b.tools) - size(a.tools) < 1024
+    assert b.tools[: len(a.tools)] == a.tools
+    extra = b.tools[len(a.tools) :]
+    assert [t["function"]["name"] for t in extra] == ["agentx_discover", *checks]
+    assert size(b.tools) - size(a.tools) <= budget
+    listed = {t["name"]: t for t in b.probe.tools()}
+    for name in checks:
+        assert listed[name]["annotations"]["readOnlyHint"]
+        assert name not in a.schemas and a.call(name, {}).get("error")
     first = b.call("agentx_discover", {"mode": "compact"})["scenarios"][0]
     (detail,) = b.call("agentx_discover", {"scenario_id": first["id"]})["scenarios"]
     assert detail["id"] == first["id"] and detail["guidance"] and detail["examples"]

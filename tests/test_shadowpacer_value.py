@@ -105,6 +105,10 @@ def test_episode_budget_resets_for_each_arm():
     report = bench.paired(["SP1"], 1, CONFIG, long_turn)
     assert report["CONFORMANCE"] == "PASS"
     assert all(r["stop"] == "finished" and r["accepted"] for r in report["rows"])
+    for payload in payloads:
+        system = payload["messages"][0]["content"]
+        assert system.startswith(bench.RUNBOOK)
+        assert "Return ONLY the raw JSON object, no prose before or after" in system
     assert [p["max_tokens"] for p in payloads] == [8192, 7168] * 2
     assert all(p["temperature"] == 0.0 and p["reasoning_effort"] == "medium" for p in payloads)
 
