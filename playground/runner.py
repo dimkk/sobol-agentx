@@ -1,0 +1,143 @@
+"""Run only discovered tools, with the identity fixed by the sandbox factory."""
+
+import re
+
+from .discovery import SANDBOX, TOOL_REPORT_FEEDBACK, Probe, discover
+
+
+def check_fields(data, expectations):
+    checks = []
+    missing = object()
+    for path, expected in expectations.items():
+        value = data
+        for key in path.split("."):
+            value = value.get(key, missing) if isinstance(value, dict) else missing
+        passed = value is not missing and (
+            value is not None
+            if expected == "$present"
+            else type(value) is type(expected) and value == expected
+        )
+        checks.append({"criterion": f"{path} = {expected}", "passed": passed})
+    return checks
+
+
+def lifecycle(probe, phases, handle, checks):
+    applied = probe.call(phases["apply"], handle)
+    if not applied.get("ok"):
+        return applied
+    ref = {"plan_id": handle["plan_id"]}
+    repeated = probe.call(phases["apply"], handle)
+    checks.append(
+        {
+            "criterion": "Idempotent apply",
+            "passed": repeated.get("idempotent_replay") is True
+            and repeated.get("data") == applied.get("data"),
+        }
+    )
+    verified = probe.call(phases["verify"], ref)
+    checks.append(
+        {
+            "criterion": "Verified effect",
+            "passed": verified.get("lifecycle", {}).get("verify_report", {}).get("passed") is True,
+        }
+    )
+    data = applied.get("data", {})
+    revision = data.get("revision", data.get("globalRevision")) if isinstance(data, dict) else None
+    if revision is None:
+        checks.append({"criterion": "Missing post-apply revision for rollback", "passed": False})
+    else:
+        restored = probe.call(phases["rollback"], {**ref, "expected_revision": revision})
+        checks.append({"criterion": "Rollback acknowledged", "passed": restored.get("ok") is True})
+    return applied
+
+
+def run(target, scenario, view="agentx", example=0, counter=False, arguments=None):
+    probe = Probe(target, view)
+    spec = discover(probe)
+    story = next((s for s in spec["scenarios"] if s["id"] == scenario), None)
+    if not story:
+        raise ValueError("Unknown scenario")
+    choices = story.get("counterexamples" if counter else "examples", [])
+    if type(example) is not int or example < 0 or example >= len(choices):
+        raise ValueError("Unknown example")
+    selected = choices[example]
+    seed = selected["input"]
+    tool = seed.get("tool")
+    args = seed.get("arguments", {}) if arguments is None else arguments
+    if not isinstance(args, dict):
+        raise ValueError("Expected an object")
+    checks = []
+    result = {}
+    if story["status"] != "supported" or not tool:
+        result = {
+            "status": story["status"],
+            "reason": story.get("reason") or "No executable example",
+        }
+        checks.append(
+            {
+                "criterion": "Boundary respected without invocation",
+                "passed": story["status"] != "supported",
+            }
+        )
+    else:
+        names = {t["name"] for t in spec["tools"]}
+        if tool not in names:
+            raise ValueError("Tool not available")
+        if counter and "caller" in seed and probe.app:
+            # Counterexamples can narrow the caller. Never take roles from the HTTP request.
+            context = probe.app.policy.resolve_caller(seed["caller"])
+            base = probe.app.default_caller
+            if (
+                context.permissions <= base.permissions
+                and context.feature_flags <= base.feature_flags
+            ):
+                probe.caller = context
+        if view == "agentx" and tool == "graphql_execute" and "graphql_validate" in names:
+            if "graphql_search" in names:
+                field = re.search(r"\{\s*(\w+)", str(args.get("document", "")))
+                probe.call(
+                    "graphql_search", {"query": field[1] if field else "Query"}, discovery=True
+                )
+            result = probe.call("graphql_validate", args)
+        if result.get("ok", True):
+            result = probe.call(tool, args)
+        handle = result.get("lifecycle", {}).get("plan_handle")
+        if handle and view == "agentx":
+            phases = spec["lifecycle"].get(tool.removeprefix("plan_"), {})
+            if {"apply", "verify", "rollback"} <= phases.keys():
+                result = lifecycle(probe, phases, handle, checks)
+        if counter:
+            codes = re.findall(r"\bE_[A-Z_]+", selected.get("expected_outcome", ""))
+            checks.append(
+                {
+                    "criterion": "Expected rejection with recovery hints",
+                    "passed": result.get("ok") is False
+                    and bool(result.get("recovery_hints"))
+                    and (not codes or result.get("code") in codes),
+                }
+            )
+        else:
+            checks.append({"criterion": "Tool completed", "passed": result.get("ok", True)})
+            checks.extend(check_fields(result.get("data"), seed.get("checks", {})))
+    passed = all(c["passed"] for c in checks)
+    receipt = None
+    if spec["feedback"]:
+        receipt = probe.call(
+            TOOL_REPORT_FEEDBACK,
+            {
+                "category": "other" if passed else "unclear_contract",
+                "scenario_id": scenario,
+                "summary": "Sandbox checks " + ("passed" if passed else "failed"),
+                "severity": "low",
+            },
+        )
+    return {
+        "mode": SANDBOX,
+        "view": view,
+        "scenario": scenario,
+        "passed": passed,
+        "checks": checks,
+        "result": result,
+        "receipt": receipt,
+        "trace": probe.trace,
+    }

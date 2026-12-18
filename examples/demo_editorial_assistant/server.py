@@ -13,6 +13,7 @@ from sobol_agentx import (
     AuthPolicy,
     CallerContext,
     Capability,
+    InMemoryFeedbackSink,
     JsonlFileFeedbackSink,
     Scenario,
     ScenarioExample,
@@ -295,7 +296,7 @@ class BulkArchiveDriver:
         return self.store.bulk_restore(dict(snapshot))
 
 
-def build_app(feedback_path: str | os.PathLike[str] | None = None) -> AgentXApp:
+def build_app(feedback_path: str | os.PathLike[str] | None = None, *, sandbox: bool = False) -> AgentXApp:
     """Build a fully wired editorial assistant app."""
     path = Path(
         feedback_path
@@ -311,7 +312,7 @@ def build_app(feedback_path: str | os.PathLike[str] | None = None) -> AgentXApp:
             "Catalog editorial assistant with guarded plan/apply/verify/rollback updates "
             "and role-based access control."
         ),
-        feedback_sink=JsonlFileFeedbackSink(path),
+        feedback_sink=InMemoryFeedbackSink() if sandbox else JsonlFileFeedbackSink(path),
         default_caller=CallerContext(subject="default-reader", roles=frozenset({"reader"})),
         auth_policy=policy,
         instructions_budget=2048,
@@ -398,6 +399,7 @@ def build_app(feedback_path: str | os.PathLike[str] | None = None) -> AgentXApp:
                     title="Search published guides",
                     input={
                         "tool": "catalog_search",
+                        "checks":{"coverage":"covered","globalRevision":"$present"},
                         "arguments": {"query": "guide", "status": "published"},
                     },
                     expected_outcome=(

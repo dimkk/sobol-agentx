@@ -11,7 +11,9 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
 
-for entry in (str(SRC_DIR), str(REPO_ROOT)):
+for entry in (
+    (str(REPO_ROOT),) if os.getenv("AGENTX_TEST_WHEEL") else (str(SRC_DIR), str(REPO_ROOT))
+):
     if entry not in sys.path:
         sys.path.insert(0, entry)
 
@@ -30,10 +32,11 @@ def src_dir() -> Path:
 def subprocess_env() -> dict[str, str]:
     env = os.environ.copy()
     existing = env.get("PYTHONPATH")
-    parts = [str(SRC_DIR), str(REPO_ROOT)]
+    parts = [] if os.getenv("AGENTX_TEST_WHEEL") else [str(SRC_DIR), str(REPO_ROOT)]
     if existing:
         parts.append(existing)
-    env["PYTHONPATH"] = os.pathsep.join(parts)
+    if parts:
+        env["PYTHONPATH"] = os.pathsep.join(parts)
     env.setdefault("PYTHONIOENCODING", "utf-8")
     return env
 

@@ -1,0 +1,801 @@
+<!doctype html>
+<html lang="en" data-replay="yes">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>AgentX Explorer</title>
+  <style>
+    :root {
+      --ink: #172d32;
+      --teal: #02685e;
+      --line: #d3deda;
+      --soft: #eef3f0;
+      --muted: #516866;
+      --mono: Consolas, "Liberation Mono", monospace;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: #f4f6f3;
+      font:
+        15px/1.5 "Segoe UI",
+        sans-serif;
+    }
+    header {
+      background: var(--ink);
+      color: white;
+      border-bottom: 3px solid #6be4bd;
+    }
+    .bar,
+    main {
+      max-width: 1550px;
+      margin: auto;
+      padding: 20px 3.5vw;
+    }
+    .bar,
+    .row,
+    nav {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .logo {
+      width: 34px;
+      height: 34px;
+    }
+    h1,
+    h2,
+    h3,
+    p {
+      margin: 0;
+    }
+    h1 {
+      font-size: 21px;
+      letter-spacing: -0.7px;
+    }
+    h1 span {
+      font-weight: 400;
+      color: #b9d1cf;
+    }
+    h2 {
+      font-size: 20px;
+      letter-spacing: -0.5px;
+    }
+    h3 {
+      font-size: 16px;
+    }
+    small,
+    .tag,
+    label,
+    summary {
+      font-size: 13px;
+    }
+    .tag,
+    small {
+      font-family: var(--mono);
+    }
+    #mode {
+      margin-left: auto;
+      color: #a6f9d8;
+      letter-spacing: 1px;
+    }
+    button,
+    input,
+    select,
+    textarea {
+      font: inherit;
+      color: inherit;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 9px 12px;
+      background: white;
+      max-width: 100%;
+    }
+    button,
+    summary,
+    select {
+      cursor: pointer;
+    }
+    button {
+      font-weight: 600;
+      font-size: 14px;
+    }
+    button:hover,
+    summary:hover {
+      color: var(--teal);
+      background: #edf9f4;
+    }
+    :focus-visible {
+      outline: 3px solid #de9020;
+      outline-offset: 2px;
+    }
+    button[aria-pressed="true"],
+    #run {
+      background: var(--teal);
+      border-color: var(--teal);
+      color: white;
+    }
+    button:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+    #product {
+      min-width: 220px;
+      color: var(--ink);
+      font-weight: 600;
+    }
+    nav {
+      margin-left: auto;
+      gap: 4px;
+    }
+    #about,
+    .muted,
+    label {
+      color: var(--muted);
+    }
+    #about {
+      margin: 12px 0 20px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: minmax(320px, 0.92fr) minmax(360px, 1.14fr);
+      gap: 22px;
+      align-items: start;
+    }
+    section {
+      min-width: 0;
+      background: white;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .block {
+      padding: 21px 24px;
+    }
+    .block + .block {
+      border-top: 1px solid var(--line);
+    }
+    .kicker {
+      font: 600 12px var(--mono);
+      letter-spacing: 1.6px;
+      color: var(--teal);
+      text-transform: uppercase;
+      margin-bottom: 9px;
+    }
+    #stories {
+      display: grid;
+      gap: 5px;
+      margin-top: 14px;
+    }
+    #stories button {
+      text-align: left;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      justify-content: space-between;
+      border-color: transparent;
+      overflow-wrap: anywhere;
+    }
+    #stories [aria-pressed="true"] {
+      color: var(--ink);
+      background: #e8f6f0;
+      border-color: #94cbb9;
+      box-shadow: inset 3px 0 var(--teal);
+    }
+    .tag {
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: var(--soft);
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .supported,
+    .pass {
+      color: #006147;
+      background: #daf4e7;
+    }
+    .gated {
+      color: #854000;
+      background: #fff0c8;
+    }
+    .fail {
+      color: #9e342c;
+      background: #ffedea;
+    }
+    #value {
+      font-size: 17px;
+      margin-bottom: 8px;
+    }
+    label {
+      display: grid;
+      gap: 5px;
+      font-weight: 600;
+      margin: 12px 0;
+      overflow-wrap: anywhere;
+    }
+    textarea,
+    input,
+    select {
+      width: 100%;
+      min-width: 0;
+      color: var(--ink);
+      font-weight: 400;
+    }
+    input,
+    textarea {
+      font-family: var(--mono);
+      font-size: 14px;
+    }
+    textarea {
+      resize: vertical;
+      min-height: 110px;
+    }
+    #fields {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0 12px;
+    }
+    .wide {
+      grid-column: 1/-1;
+    }
+    #run {
+      padding-inline: 22px;
+    }
+    #run:hover {
+      background: #084c47;
+    }
+    #result:empty {
+      display: none;
+    }
+    #summary {
+      font-size: 17px;
+      font-weight: 600;
+    }
+    details {
+      margin: 9px 0;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      overflow: hidden;
+    }
+    summary {
+      font-weight: 600;
+      padding: 11px 13px;
+      overflow-wrap: anywhere;
+    }
+    details p {
+      padding: 0 13px 10px;
+    }
+    pre {
+      margin: 0;
+      padding: 16px;
+      font: 13px/1.55 var(--mono);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      background: #192f34;
+      color: #d0f4e3;
+      max-height: 430px;
+      overflow: auto;
+    }
+    summary small {
+      display: block;
+      color: var(--muted);
+      margin: 3px 0 0 15px;
+      font-weight: 400;
+    }
+    #trace {
+      border-left: 2px solid #b5d9d2;
+      padding-left: 17px;
+    }
+    #trace details {
+      position: relative;
+      overflow: visible;
+    }
+    #trace summary:before {
+      content: "";
+      position: absolute;
+      left: -24px;
+      top: 17px;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--teal);
+      box-shadow: 0 0 0 3px white;
+    }
+    #trace .problem summary:before {
+      background: #bb4031;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font: 13px var(--mono);
+      text-align: right;
+    }
+    th,
+    td {
+      padding: 10px 6px;
+      border-bottom: 1px solid var(--line);
+    }
+    th:first-child,
+    td:first-child {
+      text-align: left;
+    }
+    .scroll {
+      overflow: auto;
+    }
+    #error {
+      background: #ffe5cf;
+      padding: 12px;
+    }
+    #error:empty {
+      display: none;
+    }
+    ul {
+      padding-left: 20px;
+    }
+    li {
+      margin: 5px 0;
+    }
+    @media (max-width: 850px) {
+      .grid {
+        grid-template-columns: 1fr;
+      }
+      nav {
+        margin: 0;
+      }
+      .block {
+        padding: 16px;
+      }
+      #mode {
+        margin: 0;
+      }
+      .bar {
+        padding-block: 14px;
+      }
+    }
+    @media (max-width: 500px) {
+      #fields {
+        grid-template-columns: 1fr;
+      }
+      nav button {
+        font-size: 12px;
+        padding: 9px 7px;
+      }
+    }
+  </style>
+  <header>
+    <div class="bar">
+      <svg class="logo" viewBox="0 0 36 36" aria-hidden="true">
+        <path
+          fill="none"
+          stroke="#88efc6"
+          stroke-width="3"
+          d="M3 27 17 4l15 23H3Zm8 5 13-21M7 20h20"
+        />
+      </svg>
+      <h1>AgentX <span>Explorer</span></h1>
+      <small id="mode"></small>
+    </div>
+  </header>
+  <main>
+    <div class="row">
+      <select id="product" aria-label="Product" style="width: auto"></select>
+      <nav>
+        <button id="baseline">Baseline MCP (flat tools)</button
+        ><button id="agentx">AgentX (LLM-first)</button>
+      </nav>
+    </div>
+    <p id="about"></p>
+    <p id="error" role="alert"></p>
+    <div class="grid">
+      <section>
+        <div class="block">
+          <div class="kicker">01 / Playground</div>
+          <h2 id="storyTitle">Value scenarios</h2>
+          <div id="stories"></div>
+        </div>
+        <div class="block">
+          <p id="value"></p>
+          <div id="reason"></div>
+          <label>Example<select id="example"></select></label>
+          <p class="muted" id="expected"></p>
+          <form id="form">
+            <div id="fields"></div>
+            <div class="row">
+              <button id="run">Run Scenario</button
+              ><button id="reset" type="button">Reset Sandbox</button>
+            </div>
+          </form>
+          <div id="criteria"></div>
+        </div>
+        <div class="block" id="result" aria-live="polite"></div>
+      </section>
+      <section>
+        <div class="block">
+          <div class="kicker">02 / Inspector</div>
+          <h2>Discovery &amp; Constraints</h2>
+          <div id="discovery"></div>
+        </div>
+        <div class="block">
+          <h2>Execution Trace</h2>
+          <p id="stats" class="muted"></p>
+          <div id="trace"></div>
+        </div>
+        <div class="block">
+          <h2>S0 Benchmark Results</h2>
+          <p class="muted">
+            All products · deterministic evidence checks · no model calls
+          </p>
+          <div id="benchmark" class="scroll"></div>
+        </div>
+      </section>
+    </div>
+  </main>
+  <script>
+    "use strict";
+    const $ = (id) => document.getElementById(id),
+      replay = document.documentElement.dataset.replay === "yes";
+    const node = (tag, text, cls) => {
+      const e = document.createElement(tag);
+      if (text !== undefined) e.textContent = text;
+      if (cls) e.className = cls;
+      return e;
+    };
+    const raw = (data) => node("pre", JSON.stringify(data, null, 2));
+    function detail(title, data, extra) {
+      const d = node("details"),
+        s = node("summary", title);
+      if (extra) s.append(node("small", extra));
+      d.append(s, raw(data));
+      return d;
+    }
+    let bundle,
+      specs,
+      spec,
+      story,
+      view = "agentx",
+      readers = [],
+      generation = 0;
+    const product = () => $("product").value;
+    async function api(url, body) {
+      const res = await fetch(
+        url,
+        body
+          ? {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(body),
+            }
+          : {},
+      );
+      if (!res.ok)
+        throw Error(
+          "Request failed (" + res.status + "). Check the input and retry.",
+        );
+      return res.json();
+    }
+    function error(e) {
+      $("error").textContent = e.message;
+    }
+    function clear() {
+      generation++;
+      $("result").replaceChildren();
+      $("trace").replaceChildren();
+      $("error").textContent = "";
+      $("stats").textContent =
+        "Run an example to inspect requests and responses.";
+    }
+    function draw() {
+      clear();
+      spec = specs[view];
+      $("mode").textContent = spec.mode;
+      $("about").textContent =
+        spec.summary +
+        (replay
+          ? " · Read-only recording. Start the local server to edit inputs."
+          : "");
+      for (const v of ["agentx", "baseline"])
+        $(v).setAttribute("aria-pressed", v === view);
+      $("storyTitle").textContent =
+        view === "agentx" ? "Value scenarios" : "Flat tools";
+      const tools = node("details");
+      tools.append(
+        node("summary", "Tools & JSON Schemas · " + spec.tools.length),
+      );
+      for (const t of spec.tools)
+        tools.append(detail(t.name, t, t.description));
+      const panel = $("discovery");
+      panel.replaceChildren(tools);
+      if (view === "agentx") {
+        panel.append(
+          detail("Capabilities & permissions", {
+            caller: spec.caller,
+            capabilities: spec.capabilities,
+          }),
+        );
+        if (spec.graphql) panel.append(detail("GraphQL schema", spec.graphql));
+        panel.append(
+          detail("Lifecycle & feedback", {
+            phases: spec.lifecycle,
+            feedback: spec.feedback,
+          }),
+        );
+      }
+      $("stories").replaceChildren();
+      for (const s of spec.scenarios) {
+        const b = node("button", s.title);
+        b.append(node("span", s.status, "tag " + s.status));
+        b.onclick = () => select(s);
+        $("stories").append(b);
+      }
+      if (spec.scenarios.length) select(spec.scenarios[0]);
+      else {
+        $("run").disabled = true;
+        $("value").textContent = "No tools available for this caller.";
+        for (const id of [
+          "fields",
+          "criteria",
+          "example",
+          "expected",
+          "reason",
+        ])
+          $(id).replaceChildren();
+      }
+    }
+    function select(s) {
+      story = s;
+      clear();
+      [...$("stories").children].forEach((b, i) =>
+        b.setAttribute("aria-pressed", spec.scenarios[i] === story),
+      );
+      $("value").textContent = s.human_value;
+      $("reason").textContent = s.reason || "";
+      $("criteria").replaceChildren(
+        detail("Scenario & acceptance criteria", s),
+      );
+      $("example").replaceChildren();
+      for (const group of ["examples", "counterexamples"])
+        (s[group] || []).forEach((x, i) => {
+          $("example").add(
+            new Option(
+              (group === "examples" ? "Example · " : "Counterexample · ") +
+                x.title,
+              group + "/" + i,
+            ),
+          );
+        });
+      fields();
+    }
+    function fields() {
+      clear();
+      readers = [];
+      $("fields").replaceChildren();
+      const [group, i] = $("example").value.split("/"),
+        ex = story[group]?.[i];
+      $("run").disabled = !ex;
+      $("expected").textContent = ex?.expected_outcome || "";
+      if (!ex) return;
+      const seed = ex.input,
+        props =
+          spec.tools.find((t) => t.name === seed.tool)?.inputSchema
+            ?.properties || {};
+      const args = seed.arguments || {};
+      function field(key, val, schema = {}, nested = false) {
+        const l = node("label", key + (schema.type ? " · " + schema.type : ""));
+        const json =
+          typeof val === "object" || ["array", "object"].includes(schema.type);
+        const long = json || String(val).length > 65;
+        const el = node(schema.enum ? "select" : long ? "textarea" : "input");
+        if (schema.enum)
+          for (const option of schema.enum) el.add(new Option(option, option));
+        if (long) l.className = "wide";
+        el.value =
+          val === undefined
+            ? ""
+            : json && val !== ""
+              ? JSON.stringify(val, null, 2)
+              : String(val);
+        el.disabled = replay;
+        l.append(el);
+        $("fields").append(l);
+        readers.push((obj) => {
+          let v = el.value;
+          if (v === "" && val === undefined) return;
+          if (
+            json ||
+            typeof val === "number" ||
+            typeof val === "boolean" ||
+            ["boolean", "integer", "number"].includes(schema.type)
+          )
+            v = JSON.parse(v);
+          if (nested) (obj.variables ??= {})[key] = v;
+          else obj[key] = v;
+        });
+      }
+      for (const [key, val] of Object.entries(args)) {
+        if (
+          key === "variables" &&
+          args.document &&
+          val &&
+          typeof val === "object"
+        )
+          for (const [k, v] of Object.entries(val)) field(k, v, {}, true);
+        else field(key, val, props[key]);
+      }
+      if (
+        view === "baseline" ||
+        (story.status === "supported" && !args.document)
+      )
+        for (const key of Object.keys(props))
+          if (!(key in args)) field(key, undefined, props[key]);
+    }
+    function render(r) {
+      const box = $("result"),
+        data = r.result.data ?? r.result;
+      const headline = node(
+        "p",
+        r.passed ? "Checks passed" : "Checks failed",
+        "tag " + (r.passed ? "pass" : "fail"),
+      );
+      const facts = [];
+      function flatten(o) {
+        if (!o || typeof o !== "object") return;
+        for (const [k, v] of Object.entries(o)) {
+          if (Array.isArray(v)) facts.push(k + " · " + v.length);
+          else if (v && typeof v === "object") flatten(v);
+          else facts.push(k + " · " + String(v));
+        }
+      }
+      flatten(data);
+      const list = node("ul");
+      for (const check of r.checks)
+        list.append(node("li", (check.passed ? "✓ " : "× ") + check.criterion));
+      box.replaceChildren(
+        headline,
+        node("h3", facts.slice(0, 7).join("  /  ")),
+        list,
+        detail("Raw JSON · result", r.result),
+      );
+      if (r.result.recovery_hints) {
+        const help = node("p", r.result.recovery_hints.join(" "));
+        box.append(help);
+        if (!replay && view === "agentx" && story.examples?.length) {
+          const fix = node("button", "Load valid example");
+          fix.onclick = () => {
+            $("example").value = "examples/0";
+            fields();
+          };
+          box.append(fix);
+        }
+      }
+      $("stats").textContent =
+        r.trace.length +
+        " steps · " +
+        r.trace.reduce((n, x) => n + x.response_bytes, 0) +
+        " response bytes";
+      $("trace").replaceChildren();
+      r.trace.forEach((s, i) => {
+        const problem = s.response.ok === false;
+        const label = problem
+          ? "RFC 9457 & Recovery"
+          : s.name === "agentx_report_feedback"
+            ? "Feedback Receipt"
+            : s.discovery
+              ? "Discovery"
+              : "Call";
+        const d = detail(
+          i + 1 + "  " + label + " / " + s.name,
+          s,
+          (s.duration_ms === null ? "Recorded" : s.duration_ms + " ms") +
+            " · " +
+            s.response_bytes +
+            " B out · ~" +
+            s.token_proxy +
+            " tokens total · Raw JSON",
+        );
+        if (problem) {
+          d.className = "problem";
+          d.querySelector("summary").append(
+            node("small", (s.response.recovery_hints || []).join(" ")),
+          );
+        }
+        $("trace").append(d);
+      });
+    }
+    function benchmark(report) {
+      const table = node("table");
+      function row(cells, tag) {
+        const tr = node("tr");
+        for (const c of cells) tr.append(node(tag, c));
+        table.append(tr);
+      }
+      row(["View", "Pass", "Calls", "Discovery B", "Result B"], "th");
+      for (const v of ["baseline", "agentx"]) {
+        const a = report.rows.filter((x) => x.view === v),
+          sum = (k) => a.reduce((n, x) => n + x[k], 0);
+        row(
+          [
+            v,
+            sum("passed") + "/" + a.length,
+            sum("tool_calls"),
+            sum("discovery_bytes"),
+            sum("response_bytes"),
+          ],
+          "td",
+        );
+      }
+      $("benchmark").replaceChildren(
+        table,
+        detail("Task evidence & failures", report),
+      );
+    }
+    async function load() {
+      clear();
+      $("run").disabled = true;
+      specs = null;
+      const k = product(),
+        data = replay
+          ? bundle.specs[k]
+          : await api("/api/products/" + k + "/discover");
+      if (k === product()) {
+        specs = data;
+        draw();
+      }
+    }
+    $("example").onchange = fields;
+    $("product").onchange = () => load().catch(error);
+    for (const v of ["agentx", "baseline"])
+      $(v).onclick = () => {
+        view = v;
+        if (specs) draw();
+      };
+    $("form").onsubmit = async (e) => {
+      e.preventDefault();
+      clear();
+      const ticket = generation;
+      try {
+        const [group, i] = $("example").value.split("/"),
+          args = Object.create(null);
+        $("run").disabled = true;
+        if (!replay) for (const read of readers) read(args);
+        const r = replay
+          ? bundle.runs[[product(), view, story.id, group, i].join("/")]
+          : await api("/api/products/" + product() + "/run", {
+              view,
+              scenario: story.id,
+              counter: group === "counterexamples",
+              example: Number(i),
+              arguments: args,
+            });
+        if (ticket === generation) render(r);
+      } catch (e) {
+        error(e);
+      } finally {
+        if (ticket === generation) $("run").disabled = false;
+      }
+    };
+    $("reset").onclick = async () => {
+      try {
+        if (!replay) await api("/api/products/" + product() + "/reset", {});
+        await load();
+        $("stats").textContent = replay ? "Replay cleared." : "Sandbox reset.";
+      } catch (e) {
+        error(e);
+      }
+    };
+    async function init() {
+      if (replay) {
+        bundle = await api("bundle.json");
+        $("run").textContent = "Replay Scenario";
+        $("reset").textContent = "Clear Replay";
+      }
+      const products = replay ? bundle.products : await api("/api/products");
+      for (const p of products) $("product").add(new Option(p.name, p.id));
+      await load();
+      benchmark(replay ? bundle.s0 : await api("/api/s0/results"));
+    }
+    init().catch(error);
+  </script>
+</html>

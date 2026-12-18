@@ -1,0 +1,145 @@
+{
+  "mode": "DETERMINISTIC_SANDBOX",
+  "results": {
+    "assign_role_story": {
+      "checks": [
+        {
+          "criterion": "Idempotent apply",
+          "passed": true
+        },
+        {
+          "criterion": "Verified effect",
+          "passed": true
+        },
+        {
+          "criterion": "Rollback acknowledged",
+          "passed": true
+        },
+        {
+          "criterion": "Tool completed",
+          "passed": true
+        },
+        {
+          "criterion": "role = advisor",
+          "passed": true
+        }
+      ],
+      "evidence": {
+        "revision": 2,
+        "role": "advisor"
+      }
+    },
+    "cost_evidence_story": {
+      "checks": [
+        {
+          "criterion": "Tool completed",
+          "passed": true
+        },
+        {
+          "criterion": "state = UNKNOWN",
+          "passed": true
+        },
+        {
+          "criterion": "accepted_result_cost = None",
+          "passed": true
+        }
+      ],
+      "evidence": {
+        "accepted_result_cost": null,
+        "accepted_units": null,
+        "backend": "isolated CLI",
+        "reason": "E_INVALID_CONFIG",
+        "reconciliation": "NOT_RUN",
+        "resource": "api_usd",
+        "state": "UNKNOWN",
+        "usage": "UNKNOWN"
+      }
+    },
+    "inspect_evidence_story": {
+      "checks": [
+        {
+          "criterion": "Tool completed",
+          "passed": true
+        },
+        {
+          "criterion": "status = BLOCKED",
+          "passed": true
+        },
+        {
+          "criterion": "admitted = False",
+          "passed": true
+        }
+      ],
+      "evidence": {
+        "admitted": false,
+        "backend": "installed package",
+        "diagnostic": "COMPLETED",
+        "gaps": [
+          "missing_ledger"
+        ],
+        "mechanism": "G01_FINAL_RESULT",
+        "passed": false,
+        "qualified": true,
+        "role": "observer",
+        "status": "BLOCKED"
+      }
+    },
+    "inspect_route_story": {
+      "checks": [
+        {
+          "criterion": "Tool completed",
+          "passed": true
+        },
+        {
+          "criterion": "source = local",
+          "passed": true
+        },
+        {
+          "criterion": "model_calls = 0",
+          "passed": true
+        }
+      ],
+      "evidence": {
+        "backend": "isolated CLI",
+        "grade": "LOW",
+        "model_calls": 0,
+        "policy_pack": "NOT_RUN",
+        "source": "local",
+        "validation": "ok"
+      }
+    },
+    "quota_window_story": {
+      "checks": [
+        {
+          "criterion": "Tool completed",
+          "passed": true
+        },
+        {
+          "criterion": "quota = UNKNOWN",
+          "passed": true
+        },
+        {
+          "criterion": "remaining = None",
+          "passed": true
+        },
+        {
+          "criterion": "pacing_owner = Pacer",
+          "passed": true
+        }
+      ],
+      "evidence": {
+        "advice_enabled": false,
+        "advisory_only": true,
+        "backend": "isolated CLI",
+        "forecast": "NOT_RUN",
+        "lane": "batch",
+        "pacing_owner": "Pacer",
+        "quota": "UNKNOWN",
+        "reason": "ledger_not_configured",
+        "remaining": null,
+        "reserve": null,
+        "source": "local"
+      }
+    }
+  }
+}

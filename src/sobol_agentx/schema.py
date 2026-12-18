@@ -1,4 +1,4 @@
-"""JSON Schema Draft 2020-12 validation and bundled schema loading."""
+"""AgentX JSON Schema profile validation and bundled schema loading."""
 
 from __future__ import annotations
 
@@ -9,8 +9,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from jsonschema import Draft202012Validator
-
+from ._validation import violations
 from .canon import json_pointer_from_path
 from .errors import ErrorEnvelope, ErrorItem, ProblemDetail, sanitize_code
 
@@ -26,6 +25,7 @@ SCHEMA_NAMES: tuple[str, ...] = (
 _SCHEMA_SUFFIX = ".schema.json"
 _URN_PREFIX = "urn:agentx:schema:"
 _KEYWORD_CODES: dict[str, str] = {
+    "unsupported_keyword": "E_VALIDATOR_UNSUPPORTED",
     "required": "E_REQUIRED_FIELD",
     "additionalProperties": "E_ADDITIONAL_PROPERTY",
     "type": "E_FIELD_TYPE",
@@ -201,9 +201,8 @@ def validate_document(
         schema_doc = dict(schema)
     else:
         raise TypeError("schema must be a bundled schema name or a mapping")
-    validator = Draft202012Validator(schema_doc)
     raw_errors = sorted(
-        validator.iter_errors(instance),
+        violations(instance, schema_doc),
         key=lambda err: (list(err.absolute_path), str(err.validator), err.message),
     )
     if not raw_errors:
