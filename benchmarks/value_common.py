@@ -12,8 +12,10 @@ DISCOVERY_HINT = (
 )
 
 
-def discovery_tool(probe):
-    return next(t for t in probe.tools() if t["name"] == "agentx_discover")
+def incident_tools(probe, *names):
+    """Project only the named read-only capabilities and discovery from one MCP listing."""
+    tools = {t["name"]: t for t in probe.tools()}
+    return [tools[name] for name in ("agentx_discover", *names)]
 
 
 def finite_float(token):

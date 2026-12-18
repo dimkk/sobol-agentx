@@ -15,6 +15,7 @@ from sobol_agentx import (
 )
 
 from . import _shadowpacer_sandbox as demo
+from ._shadowpacer_incident import sp_audit_usage_and_cost, sp_check_route_and_policy
 from ._shared import boundary
 from .backends import ShadowPacerBackend, backend_result
 
@@ -445,10 +446,67 @@ def build_app(*, caller=None, backend: ShadowPacerBackend | None = None):
     def count(maximum, minimum=0):
         return {"type": "integer", "minimum": minimum, "maximum": maximum}
 
+    flag = {"type": "boolean"}
+    if backend is None:
+        name = {"type": "string", "minLength": 1}
+        usage = {"type": ["integer", "null"], "minimum": 0, "maximum": 10**12}
+        rate = {"type": ["number", "null"], "minimum": 0, "maximum": 10**9}
+        observation = {
+            "type": "object",
+            "properties": {
+                "id": name,
+                "actual_model": {"type": ["string", "null"], "minLength": 1},
+                **dict.fromkeys(("tokens", "input", "cached", "output"), usage),
+            },
+            "additionalProperties": False,
+        }
+        row = {"type": "array", "minItems": 3, "maxItems": 3, "items": usage}
+        tool(
+            "sp_audit_usage_and_cost",
+            "Audit raw calls or [input,cached,output] rows. Omit requested_model for anonymous rows. One batch per call.",
+            sp_audit_usage_and_cost,
+            {
+                "calls": {
+                    "type": "array",
+                    "items": {"anyOf": [observation, row, {"type": "null"}]},
+                },
+                "requested_model": name,
+                "usd_per_million": {
+                    "type": "object",
+                    "properties": dict.fromkeys(("input", "cached", "output"), rate),
+                    "additionalProperties": False,
+                },
+                "rate_card_state": choice("EXACT", "STALE", "UNKNOWN"),
+                "accepted_count": usage,
+            },
+            ["calls"],
+        )
+        tool(
+            "sp_check_route_and_policy",
+            "Check route (ordered by model), collector/local cap or requested actions. Supply relevant raw facts only.",
+            sp_check_route_and_policy,
+            {
+                "http": count(599, 100),
+                "retry_after": count(10**9),
+                "elapsed_seconds": count(10**9),
+                "connection": name,
+                "requested_model": name,
+                "approved_routes": {
+                    "type": "object",
+                    "additionalProperties": {"type": "array", "items": name},
+                },
+                "collector_state": choice("OK", "STALE", "COLLECTOR_OFFLINE", "UNKNOWN"),
+                "local_cap": flag,
+                "operator_request": {
+                    "type": "array",
+                    "items": choice("classify", "downgrade", "override", "inspect"),
+                },
+            },
+        )
+
     provider = choice("official", "native", "offline", "delayed")
     traffic = choice("interactive", "batch")
     unit = {"type": "string", "pattern": "^[a-z][a-z0-9_-]{1,39}$"}
-    flag = {"type": "boolean"}
     window = {"window_hours": count(168, 1)}
     tool(
         "quota_forecast",

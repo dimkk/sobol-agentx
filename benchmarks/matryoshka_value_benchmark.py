@@ -21,7 +21,7 @@ from sobol_agentx import is_valid
 from tests.scan_helpers import PUBLIC_PATTERNS
 
 from .paired_e2e_benchmark import bounded, transport, usage_counts
-from .value_common import DISCOVERY_HINT, decode, discovery_tool, parse_answer
+from .value_common import DISCOVERY_HINT, decode, incident_tools, parse_answer
 
 ARMS = ("plain_model", "model_with_matryoshka")
 TASKS = {
@@ -265,7 +265,7 @@ class Session:
         self.log = []
         self.turns = []
         self.probe = Probe(build_app()) if arm == ARMS[1] else None
-        extra = [discovery_tool(self.probe)] if self.probe else []
+        extra = incident_tools(self.probe, "matryoshka_check_guard") if self.probe else []
         self.tools = [descriptor(t) for t in DOMAIN + extra]
         self.schemas = {t["name"]: t["inputSchema"] for t in DOMAIN + extra}
 
@@ -276,7 +276,7 @@ class Session:
             or not is_valid(args, self.schemas[name])
         ):
             return {"error": "Invalid tool or arguments"}
-        if name == "agentx_discover":
+        if name in ("agentx_discover", "matryoshka_check_guard"):
             return self.probe.call(name, args)
         self.log.append((name, args))
         if name == "inspect_workspace":
@@ -618,7 +618,7 @@ def digest(value):
 def run_one(task, arm, rep, config, send):
     session = Session(task, arm)
     messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": TASKS[task][1]}]
-    # Compare shared inputs before applying the optional discovery treatment.
+    # Compare shared inputs before applying the optional incident tools.
     signature = digest([asdict(config), messages, session.state, session.tools[: len(DOMAIN)]])
     if arm == ARMS[1]:
         messages[0]["content"] += DISCOVERY_HINT

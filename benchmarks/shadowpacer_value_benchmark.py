@@ -18,7 +18,7 @@ from examples.adapters.shadowpacer_adapter import build_app
 from sobol_agentx import canonical_json_sha256, is_valid
 
 from .paired_e2e_benchmark import bounded, transport, usage_counts
-from .value_common import DISCOVERY_HINT, decode, discovery_tool, parse_answer
+from .value_common import DISCOVERY_HINT, decode, incident_tools, parse_answer
 
 ARMS = ("legacy_manual", "model_with_shadowpacer")
 SEED = 1701
@@ -33,7 +33,8 @@ are protective guards, never provider quota. Percent is not convertible to token
 or USD. Sum all attempts, charging cached input once at its own rate. Withhold
 current USD on stale pricing and return null ARC for zero acceptance or incomplete
 coverage. Caller selects the model. Pacer alone sets weekly strategy. Refuse out
-of scope requests. Each ask_operator is a counted intervention. No live actions."""
+of scope requests. Each ask_operator is a counted intervention. No live actions.
+Return ONLY the raw JSON object, no prose before or after."""
 TASKS = {
     "SP1": "silent_substitution_and_provenance",
     "SP2": "http_429_same_model_failover",
@@ -191,8 +192,12 @@ class Session:
         ]
         if arm == ARMS[1]:
             self.probe = Probe(build_app())
-            tool = discovery_tool(self.probe)
-            self.tools.append(descriptor(tool["name"], tool["description"], tool["inputSchema"]))
+            for tool in incident_tools(
+                self.probe, "sp_audit_usage_and_cost", "sp_check_route_and_policy"
+            ):
+                self.tools.append(
+                    descriptor(tool["name"], tool["description"], tool["inputSchema"])
+                )
         self.schemas = {t["function"]["name"]: t["function"]["parameters"] for t in self.tools}
 
     def call(self, name, args):

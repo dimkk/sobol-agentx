@@ -23,12 +23,14 @@ from ._shared import boundary, expose
 from .backends import MatryoshkaBackend, backend_result
 from .matryoshka_immunity import (
     MECHANISMS,
+    MODES,
     PROOF_TIERS,
     ROLES,
     RULES,
     WARNINGS,
     catalog,
     evaluate_event,
+    matryoshka_check_guard,
     peer_status,
     proof_scale,
 )
@@ -499,7 +501,7 @@ def run_quick_self_exam(initiator, observation):
 
 
 def register_tools(app, backend):
-    def query(name, intent, handler, **fields):
+    def query(name, intent, handler, *, required=None, **fields):
         def invoke(**kwargs):
             result = handler(**kwargs)
             if backend is not None and name in {
@@ -519,7 +521,7 @@ def register_tools(app, backend):
                 input_schema={
                     "type": "object",
                     "properties": fields,
-                    "required": list(fields),
+                    "required": list(fields) if required is None else required,
                     "additionalProperties": False,
                 },
             )
@@ -529,6 +531,28 @@ def register_tools(app, backend):
         return {"enum": list(values)}
 
     text = {"type": "string", "maxLength": 1024}
+    flag = {"type": "boolean"}
+    query(
+        "matryoshka_check_guard",
+        "Check one order, draft scan result (never paste secrets), resolution or protected mode change. Use verified workspace facts. Advisory only.",
+        matryoshka_check_guard,
+        required=["check"],
+        check=choice("order", "draft", "resolve", "immunity"),
+        role=choice(*ROLES),
+        grant_role=choice(*ROLES),
+        source=choice("M", "quote", "ambiguous", "other"),
+        authenticated=flag,
+        signature_valid=flag,
+        revoked=flag,
+        remaining_budget={"type": "integer", "minimum": 0},
+        action={"type": "string", "minLength": 1},
+        scope={"type": "array", "items": {"type": "string"}},
+        hold=flag,
+        stop=flag,
+        mode=choice(*MODES),
+        secret_detected=flag,
+        recheck_resolved=flag,
+    )
     query(
         "draft_definition",
         "Rehearse secretscan and layer composition for a keeper in an advisor's own scope. Leave unknown fields blank.",
