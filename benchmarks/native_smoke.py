@@ -7,6 +7,7 @@ from playground.discovery import SANDBOX, factories
 from playground.runner import run
 
 from benchmarks._shadowpacer_protocol import build_app as protocol_app
+from examples.adapters.backends import InstalledMatryoshka
 
 
 def smoke():
@@ -18,7 +19,11 @@ def smoke():
     }
     results = {}
     for key, stories in cases.items():
-        app = products[key](protocol_fixture=True) if key == "matryoshka" else products[key]()
+        app = (
+            products[key](protocol_fixture=True, backend=InstalledMatryoshka())
+            if key == "matryoshka"
+            else products[key]()
+        )
         for story in stories:
             report = run(app, story)
             if not report["passed"]:

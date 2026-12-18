@@ -16,6 +16,7 @@ from sobol_agentx import (
 
 from . import _shadowpacer_sandbox as demo
 from ._shared import boundary
+from .backends import ShadowPacerBackend, backend_result
 
 VALUE = ProductValue(
     audience="Individual developers and researchers, and teams sharing AI subscriptions and API budgets across interactive and batch work.",
@@ -373,20 +374,26 @@ def scenarios():
     )
 
 
-def build_app(*, caller=None):
+def build_app(*, caller=None, backend: ShadowPacerBackend | None = None):
+    if backend is not None and caller is not None:
+        raise ValueError("Control access is read-only")
     stories = list(scenarios())
     state = demo.Sandbox()
     app = AgentXApp(
         name="shadowpacer",
         version="2",
-        summary="Inspect synthetic quota, routing, recovery and outcome evidence without sending traffic.",
+        summary="Inspect synthetic quota, routing, recovery and outcome evidence without sending traffic."
+        if backend is None
+        else "Read control forecast, harness status and route selection. Other diagnostics are unavailable.",
         value=VALUE,
         default_caller=caller,
         feedback_sink=InMemoryFeedbackSink(),
         policies={
             "pacing_owner": "Pacer",
             "execution": "Shadow Pacer",
-            "evidence": "Synthetic replay only",
+            "evidence": "Synthetic replay only"
+            if backend is None
+            else "Read-only control projection",
             "gaps": GAPS,
         },
         verification=ProductVerification(
@@ -407,6 +414,12 @@ def build_app(*, caller=None):
     drivers = {}
 
     def tool(name, intent, fn, fields=None, required=(), permission=None):
+        if backend is not None and not permission:
+
+            def read(**kwargs):
+                return backend_result(backend.read(name, kwargs))
+
+            fn = read
         if permission:
             drivers[name] = demo.Change(state, name)
         app.register_capability(

@@ -22,7 +22,14 @@ def results():
 
 
 def products(registry):
-    return [{"id": key, "name": key.replace("_", " ").title(), "mode": SANDBOX} for key in registry]
+    return [
+        {
+            "id": key,
+            "name": key.replace("_", " ").title(),
+            "mode": getattr(registry[key], "backend_mode", SANDBOX),
+        }
+        for key in registry
+    ]
 
 
 class Handler(BaseHTTPRequestHandler):

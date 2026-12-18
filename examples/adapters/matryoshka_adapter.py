@@ -20,6 +20,7 @@ from sobol_agentx import (
 )
 
 from ._shared import boundary, expose
+from .backends import MatryoshkaBackend, backend_result
 from .matryoshka_immunity import (
     MECHANISMS,
     PROOF_TIERS,
@@ -31,14 +32,6 @@ from .matryoshka_immunity import (
     peer_status,
     proof_scale,
 )
-
-try:
-    from matryoshka.evidence_gate import derive_status
-    from matryoshka.immunity import replay_mechanism
-except ModuleNotFoundError as exc:
-    if exc.name != "matryoshka":
-        raise
-    derive_status = replay_mechanism = None
 
 
 class Stand:
@@ -128,9 +121,8 @@ def product_metadata():
     )
 
 
-def build_app(*, protocol_fixture=False):
+def build_app(*, protocol_fixture=False, backend: MatryoshkaBackend | None = None):
     stand = Stand()
-    backend = "installed package" if derive_status else "isolated fixture"
     app = AgentXApp(
         name="matryoshka",
         version="1",
@@ -153,21 +145,22 @@ def build_app(*, protocol_fixture=False):
     def diagnose(mechanism):
         # The sandbox deliberately has no independently validated ledger.
         evidence = {"passed": False, "rows_checked": 0, "gaps": ["missing_ledger"]}
-        status = (
-            derive_status(evidence)
-            if derive_status
-            else {"status": "BLOCKED", "passed": False, "gaps": evidence["gaps"]}
-        )
-        result = replay_mechanism(mechanism) if replay_mechanism else {}
-        return {
-            "backend": backend,
+        result = {
+            "backend": "isolated fixture",
             "mechanism": mechanism,
             "role": stand.state["role"],
-            "qualified": result.get("qualified"),
-            "diagnostic": result.get("run_status", "NOT_RUN"),
+            "qualified": None,
+            "diagnostic": "NOT_RUN",
             "admitted": False,
-            **status,
+            "status": "BLOCKED",
+            "passed": False,
+            "gaps": evidence["gaps"],
         }
+        if backend is not None:
+            return backend_result(
+                backend.rehearse("inspect_evidence", {"mechanism": mechanism}, result)
+            )
+        return result
 
     expose(
         app,
@@ -208,7 +201,7 @@ def build_app(*, protocol_fixture=False):
     if protocol_fixture:
         boundary(app, "self_approval", "Self approval", "A candidate cannot approve itself.")
     else:
-        register_tools(app)
+        register_tools(app, backend)
         register_scenarios(app)
     return app
 
@@ -505,13 +498,24 @@ def run_quick_self_exam(initiator, observation):
     }
 
 
-def register_tools(app):
+def register_tools(app, backend):
     def query(name, intent, handler, **fields):
+        def invoke(**kwargs):
+            result = handler(**kwargs)
+            if backend is not None and name in {
+                "add_immune_rule",
+                "add_immune_response",
+                "assign_task_and_receive_report",
+                "run_quick_self_exam",
+            }:
+                return backend_result(backend.rehearse(name, kwargs, result))
+            return result
+
         app.register_capability(
             Capability(
                 name,
                 intent,
-                handler,
+                invoke if backend is not None else handler,
                 input_schema={
                     "type": "object",
                     "properties": fields,
