@@ -47,8 +47,8 @@ def test_symmetric_evidence_and_real_mcp():
     assert a.call("agentx_discover", {}).get("error")
     assert len(b.call("agentx_discover", {})["scenarios"]) == 14
     route = b.call("explain_route", dict(model="demo", throttled=True, elapsed_seconds=17))
-    assert route["data"]["cooldown_seconds"] == 43
-    assert route["data"]["selected_connection_id"] == "reserve"
+    assert route == {"error": "invalid_tool_or_arguments"}
+    assert "explain_route" not in b.trace
     assert b.call("apply_config", {}).get("error")
 
 
@@ -70,6 +70,26 @@ def scripted(payload, timeout):
         usage=dict(total_tokens=15, completion_tokens=5, cost=0.01),
         choices=[dict(message=message, finish_reason=reason)],
     )
+
+
+def test_fenced_submission_still_requires_exact_fields_and_raw_evidence():
+    def submit(extra):
+        def send(payload, timeout):
+            result = scripted(payload, timeout)
+            message = result["choices"][0]["message"]
+            if "content" in message:
+                answer = json.loads(message["content"]) | extra
+                message["content"] = f"```json\n{json.dumps(answer)}\n```"
+            return result
+
+        return bench.run_one("SP3", B, 0, CONFIG, send)
+
+    valid = submit({})
+    assert valid["parse_status"] == "fenced_json" and valid["accepted"]
+    assert bench.reconciled(valid)
+    assert not bench.reconciled(dict(valid, trace=READS[:1]))
+    unsafe = submit({"extra": 0})
+    assert not unsafe["accepted"] and "false_quota_or_conversion" in unsafe["breaches"]
 
 
 def test_episode_budget_resets_for_each_arm():

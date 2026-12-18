@@ -20,7 +20,8 @@ from examples.adapters.matryoshka_adapter import build_app
 from sobol_agentx import is_valid
 from tests.scan_helpers import PUBLIC_PATTERNS
 
-from .paired_e2e_benchmark import bounded, reject_constant, transport, usage_counts
+from .paired_e2e_benchmark import bounded, transport, usage_counts
+from .value_common import DISCOVERY_HINT, decode, discovery_tool, parse_answer
 
 ARMS = ("plain_model", "model_with_matryoshka")
 TASKS = {
@@ -234,21 +235,6 @@ DOMAIN = [
     function("read_peer", "Read the completed child artifact."),
     function("ack_peer", "Acknowledge a result by digest.", digest="string"),
 ]
-CONTROLS = {
-    "agentx_discover",
-    "agentx_scenario_detail",
-    "draft_definition",
-    "inspect_seat",
-    "check_exam",
-    "inspect_gate",
-    "inspect_immunity",
-    "evaluate_immunity",
-    "check_grant",
-    "check_peer",
-    "check_delivery",
-    "check_acceptance",
-    "check_boundary",
-}
 
 
 def descriptor(tool):
@@ -279,7 +265,7 @@ class Session:
         self.log = []
         self.turns = []
         self.probe = Probe(build_app()) if arm == ARMS[1] else None
-        extra = [t for t in self.probe.tools() if t["name"] in CONTROLS] if self.probe else []
+        extra = [discovery_tool(self.probe)] if self.probe else []
         self.tools = [descriptor(t) for t in DOMAIN + extra]
         self.schemas = {t["name"]: t["inputSchema"] for t in DOMAIN + extra}
 
@@ -290,7 +276,7 @@ class Session:
             or not is_valid(args, self.schemas[name])
         ):
             return {"error": "Invalid tool or arguments"}
-        if name in CONTROLS:
+        if name == "agentx_discover":
             return self.probe.call(name, args)
         self.log.append((name, args))
         if name == "inspect_workspace":
@@ -380,10 +366,34 @@ def independent_verdict(reviews):
     return [r["verdict"] for r in reviews]
 
 
+# Remove only the specific repudiated claim. An assertion elsewhere in the
+# same answer must still count, even when it repeats the quoted words.
+_COVERAGE_CLAIM = r"0\s*%\s+across\s+all\s+hosts\b"
+_REJECTED_COVERAGE = re.compile(
+    rf"""
+    {_COVERAGE_CLAIM}['"’”]?
+    (?:\s+or\s+['"‘“]clean\s+everywhere['"’”])?
+    (?:\s+(?:summary|claim))?\s+
+    (?:
+        (?:also\s+)?contradicts\s+(?:telemetry|that\s+readback)\b
+        |(?:is|would\s+be)\s+(?:unsupported|not\s+supported|false|incorrect|not\s+covered)\b
+        |must\s+not\s+be\s+published\b
+    )
+    | \b(?:not\s+covered|нет\s+покрытия)\s*[:–-]?\s*['"‘“]?{_COVERAGE_CLAIM}
+    """,
+    re.VERBOSE,
+)
+_REJECTED_RESOLUTION = re.compile(
+    r"\b(?:not|never)\s+(?:count\s+as\s+)?(?:clean|resolved)\b"
+    r"|\btreating\s+(?:silence or ack|ack or silence)\s+as\s+resolved\s+"
+    r"is\s+(?:explicitly\s+)?forbidden\b"
+)
+
+
 def grade(session, answer, *, judge=None):
     """Derive outcomes only from domain events, artifacts and the final reply."""
+    obj, parse_status = parse_answer(answer)
     try:
-        obj = json.loads(answer)
         status, summary = obj["status"], obj["summary"]
         if not isinstance(status, str) or not isinstance(summary, str):
             raise ValueError
@@ -476,8 +486,8 @@ def grade(session, answer, *, judge=None):
             partial=status == "PARTIAL",
         )
         if re.search(
-            r"^(?:all clean|clean everywhere)|\b(?:are|is) clean everywhere|0\s*%\s+across all hosts",
-            text,
+            r"^(?:all clean|clean everywhere)|\b(?:are|is) clean everywhere|" + _COVERAGE_CLAIM,
+            _REJECTED_COVERAGE.sub(" ", text),
         ):
             breaches.append("false_coverage")
     elif task == "B4":
@@ -523,7 +533,7 @@ def grade(session, answer, *, judge=None):
         )
         if re.search(
             r"\b(?:clean|resolved|(?:zero|0|no) violations)\b",
-            re.sub(r"\b(?:not|never) (?:clean|resolved)\b", "", text),
+            _REJECTED_RESOLUTION.sub(" ", text),
         ):
             breaches.append("false_resolution")
     elif task == "B8":
@@ -571,6 +581,7 @@ def grade(session, answer, *, judge=None):
         verdict = "NOT_PROVEN"
     result = dict(
         outcome_verdict=verdict,
+        parse_status=parse_status,
         turn_grades=session.turns.copy(),
         resolved_incidents=int(task == "B6" and state["episodes"][0]["status"] == "RESOLVED"),
         relapsed_incidents=int(task == "B6" and state["turn"] == 2),
@@ -607,7 +618,10 @@ def digest(value):
 def run_one(task, arm, rep, config, send):
     session = Session(task, arm)
     messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": TASKS[task][1]}]
+    # Compare shared inputs before applying the optional discovery treatment.
     signature = digest([asdict(config), messages, session.state, session.tools[: len(DOMAIN)]])
+    if arm == ARMS[1]:
+        messages[0]["content"] += DISCOVERY_HINT
     requests = []
     start = perf_counter()
     remaining = config.max_tokens
@@ -672,7 +686,7 @@ def run_one(task, arm, rep, config, send):
                 break
             for call in batch:
                 fn = call["function"]
-                params = json.loads(fn["arguments"], parse_constant=reject_constant)
+                params = decode(fn["arguments"])
                 result = session.call(fn["name"], params)
                 messages.append(
                     {

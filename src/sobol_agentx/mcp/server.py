@@ -7,6 +7,7 @@ import copy
 import inspect
 import json
 import sys
+import textwrap
 import uuid
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
@@ -62,6 +63,8 @@ TOOL_DISCOVER_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
     "properties": {
         "view": {"enum": ["full"]},
+        "mode": {"type": "string", "enum": ["full", "compact"], "default": "full"},
+        "scenario_id": {"type": "string"},
         "tag": {"type": "string", "minLength": 1, "maxLength": 64},
         "include_unavailable": {"type": "boolean", "default": True},
     },
@@ -340,9 +343,7 @@ class McpServer:
     ) -> None:
         envelope = validate_document(arguments, schema)
         if envelope.errors:
-            raise AgentXError(
-                validation_problem(envelope, correlation_id=caller.correlation_id)
-            )
+            raise AgentXError(validation_problem(envelope, correlation_id=caller.correlation_id))
 
     @staticmethod
     def _invoke_handler(handler: Callable[..., Any], arguments: Mapping[str, Any]) -> Any:
@@ -434,6 +435,68 @@ class McpServer:
             catalog["feedback"]["enabled"] = False
         return catalog
 
+    def _discover(self, arguments: dict[str, Any], caller: CallerContext) -> dict[str, Any]:
+        self._validate_arguments(TOOL_DISCOVER_SCHEMA, arguments, caller)
+        catalog = self._catalog(
+            caller,
+            include_unavailable=arguments.get("include_unavailable", True),
+            tag=arguments.get("tag"),
+        )
+        scenario_id = arguments.get("scenario_id")
+        if scenario_id is None and arguments.get("mode") != "compact":
+            return {"ok": True, **catalog}
+
+        result = {key: catalog[key] for key in ("product", "value", "constraints")}
+        verification = catalog["verification"]
+        scenarios = catalog["scenarios"]
+        if scenario_id is None:
+            return {
+                "ok": True,
+                **result,
+                "verification": {"status": verification["status"]} if verification else None,
+                "scenarios": [
+                    {
+                        "id": row["id"],
+                        "title": row["title"],
+                        "summary": textwrap.shorten(
+                            f"{row['status']}: {row['human_value']}", width=88, placeholder="..."
+                        ),
+                    }
+                    for row in scenarios
+                ],
+            }
+
+        # Scope both lookup and recovery to the caller's filtered catalog.
+        ids = [row["id"] for row in scenarios]
+        if scenario_id not in ids:
+            problem = make_problem(
+                code="UNKNOWN_SCENARIO",
+                title="Unknown scenario",
+                status=404,
+                detail="Choose a scenario from the filtered catalog.",
+                correlation_id=caller.correlation_id,
+            )
+            return {"ok": False, **problem.to_dict(), "available_scenario_ids": ids}
+
+        app = self.app
+        detail = app.scenarios.detail(scenario_id, app.capabilities, app.policy, caller)
+        if verification and "comparisons" in verification:
+            verification = {
+                **verification,
+                "comparisons": [
+                    c for c in verification["comparisons"] if c["scenario"] == scenario_id
+                ],
+            }
+        return {
+            "ok": True,
+            **result,
+            "scenarios": [detail],
+            "capabilities": [
+                c for c in catalog["capabilities"] if c["name"] in detail["capability_refs"]
+            ],
+            "verification": verification,
+        }
+
     def _call_tool_impl(
         self,
         name: str,
@@ -442,13 +505,7 @@ class McpServer:
     ) -> dict[str, Any]:
         app = self.app
         if name == TOOL_DISCOVER:
-            self._validate_arguments(TOOL_DISCOVER_SCHEMA, arguments, caller)
-            include_unavailable = bool(arguments.get("include_unavailable", True))
-            tag = arguments.get("tag")
-            return {
-                "ok": True,
-                **self._catalog(caller, include_unavailable=include_unavailable, tag=tag),
-            }
+            return self._discover(arguments, caller)
         if name == TOOL_SCENARIO_DETAIL:
             self._validate_arguments(TOOL_SCENARIO_DETAIL_SCHEMA, arguments, caller)
             scenario_id = str(arguments["scenario_id"])
@@ -491,7 +548,9 @@ class McpServer:
                         status=404,
                         detail=f"Capability '{capability.name}' is currently disabled.",
                         retryable=False,
-                        recovery_hints=["Call agentx_discover to see currently available scenarios."],
+                        recovery_hints=[
+                            "Call agentx_discover to see currently available scenarios."
+                        ],
                         correlation_id=caller.correlation_id,
                     )
                 )
@@ -530,9 +589,7 @@ class McpServer:
                             status=500,
                             correlation_id=caller.correlation_id,
                             title="Capability output invalid",
-                            recovery_hints=[
-                                "Product handler output does not match outputSchema."
-                            ],
+                            recovery_hints=["Product handler output does not match outputSchema."],
                         )
                     )
             return {"ok": True, "capability": capability.name, "data": result}
@@ -552,7 +609,9 @@ class McpServer:
                         status=404,
                         detail=f"Capability '{phase_cap.name}' is currently disabled.",
                         retryable=False,
-                        recovery_hints=["Call agentx_discover to see currently available scenarios."],
+                        recovery_hints=[
+                            "Call agentx_discover to see currently available scenarios."
+                        ],
                         correlation_id=caller.correlation_id,
                     )
                 )
@@ -570,9 +629,7 @@ class McpServer:
                         correlation_id=caller.correlation_id,
                     )
                 )
-            lifecycle_result = app.lifecycle.execute_phase(
-                phase, phase_cap.name, arguments, caller
-            )
+            lifecycle_result = app.lifecycle.execute_phase(phase, phase_cap.name, arguments, caller)
             if lifecycle_result.status != "ok":
                 envelope = lifecycle_result.error or ErrorEnvelope.from_items(
                     "E_LIFECYCLE_ERROR",
@@ -652,7 +709,7 @@ class McpServer:
             )
         try:
             payload = self._call_tool_impl(name, dict(arguments), caller)
-            return self._format_tool_result(payload, is_error=False)
+            return self._format_tool_result(payload, is_error=payload.get("ok") is False)
         except AgentXError as exc:
             problem = exc.problem
             if not problem.correlation_id:
@@ -698,9 +755,7 @@ class McpServer:
                 {
                     "uri": f"{RESOURCE_EXAMPLES_PREFIX}{scenario.id}",
                     "name": f"Examples for {scenario.id}",
-                    "description": (
-                        f"Examples and counterexamples for scenario '{scenario.id}'."
-                    ),
+                    "description": (f"Examples and counterexamples for scenario '{scenario.id}'."),
                     "mimeType": "application/json",
                 }
             )
@@ -818,9 +873,7 @@ class McpServer:
                     correlation_id=caller.correlation_id,
                 )
             )
-        resolution = app.scenarios.resolve(
-            scenario_id, app.capabilities, app.policy, caller
-        )
+        resolution = app.scenarios.resolve(scenario_id, app.capabilities, app.policy, caller)
         if resolution.status != "supported":
             raise AgentXError(
                 make_problem(

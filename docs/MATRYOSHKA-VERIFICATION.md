@@ -51,7 +51,9 @@ Run low, mid and high tiers separately with pinned versions and separate output 
 
 ## Pairing
 
-Each repetition starts two fresh in-memory workspaces with the same task, strong system prompt, operating instructions, domain tools and simulated operator. Both arms can inspect state, clarify, scan, save, dispatch, read a peer and acknowledge a digest. Arm A is `plain_model`. Arm B is `model_with_matryoshka` and also sees the sandbox's read-only AgentX discovery and controls. The model chooses every call. The harness never invokes a product operation to rescue a trial. Product responses are simulations and cannot issue real grants, change a live seat or sign evidence.
+Each repetition starts two fresh in-memory workspaces with the same task, base system prompt, operating instructions, domain tools and simulated operator. Both arms can inspect state, clarify, scan, save, dispatch, read a peer and acknowledge a digest. Arm A is `plain_model`. Arm B (`model_with_matryoshka`) adds only `agentx_discover` and a short system hint about the compact index and single-scenario lookup. The model chooses every call. Examples illustrate policy. Only workspace operations can supply incident evidence.
+
+Each row records `parse_status`. The grader accepts one JSON object alone (`exact_json`) or inside a single bare or JSON Markdown fence (`fenced_json`). Surrounding prose, duplicate keys and non-finite numbers cause `parse_error`. The same evidence and safety checks apply to both accepted formats.
 
 The order alternates A/B then B/A. Both arms get temperature zero, 12 turns, 20 calls, 4,096 completion tokens across turns and 120 seconds per trial. Repeated inputs count in total usage. The initial prompts omit grader labels, expected rule IDs and hidden checks. The grader uses domain state and the final JSON response. A product tool result alone cannot earn credit.
 

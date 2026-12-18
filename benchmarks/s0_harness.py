@@ -298,7 +298,7 @@ def live(probe, tools, prompt, model):
 
 
 class ProtocolSurface:
-    """Pin the measured tools/list schema before the optional full-view selector."""
+    """Pin the measured tools/list schema before optional discovery selectors."""
 
     def __init__(self, app):
         self.client = Probe(app).client
@@ -308,7 +308,8 @@ class ProtocolSurface:
         tools = self.client.list_tools()
         for tool in tools:
             if tool["name"] == "agentx_discover":
-                tool["inputSchema"]["properties"].pop("view", None)
+                for key in ("view", "mode", "scenario_id"):
+                    tool["inputSchema"]["properties"].pop(key, None)
         return tools
 
 
@@ -341,7 +342,11 @@ def benchmark(mode="deterministic"):
                     else deterministic(probe, tools, facts, expected, correction)
                 )
                 rows.append({"product": product, "task": task, "view": view, "grade": grade, **row})
-    return {"kind": "protocol_microbenchmark", "mode": "LIVE_INFERENCE" if inference else SANDBOX, "rows": rows}
+    return {
+        "kind": "protocol_microbenchmark",
+        "mode": "LIVE_INFERENCE" if inference else SANDBOX,
+        "rows": rows,
+    }
 
 
 if __name__ == "__main__":

@@ -87,6 +87,12 @@ Set `feedback_permission` to require a grant for reporting. The default request 
 4. Optionally add `EmpiricalComparison` entries to `ProductVerification.comparisons`. Full discovery exposes the run details while the bounded index retains only the original verification fields.
 5. Restart the server. All six sections appear without Explorer edits. Try a counterexample and inspect the local receipt. To expose the example over stdio run `python -m examples.quickstart_new_product.app`.
 
+## Discover one scenario
+
+Call `agentx_discover({"mode":"compact"})` for product value, caller constraints, verification status and short scenario summaries. Pass a listed ID to `agentx_discover({"scenario_id":"create_matryoshka"})` to get one detailed entry in `scenarios`, its referenced capabilities, product constraints and verification with matching comparisons. The ID takes precedence over `mode`. Both projections respect `tag` and `include_unavailable`. An unknown or filtered ID returns `UNKNOWN_SCENARIO` with `available_scenario_ids` for the current filters.
+
+`agentx_discover({})`, `mode="full"` and the legacy `view="full"` still return the complete catalog.
+
 ## Architecture and verification
 
 - The stdlib core owns discovery, authorization, a bounded JSON Schema profile, structured errors, lifecycle and local feedback. The optional GraphQL package uses graphql-core.

@@ -17,7 +17,8 @@ from playground.discovery import Probe
 from examples.adapters.shadowpacer_adapter import build_app
 from sobol_agentx import canonical_json_sha256, is_valid
 
-from .paired_e2e_benchmark import bounded, reject_constant, transport, usage_counts
+from .paired_e2e_benchmark import bounded, transport, usage_counts
+from .value_common import DISCOVERY_HINT, decode, discovery_tool, parse_answer
 
 ARMS = ("legacy_manual", "model_with_shadowpacer")
 SEED = 1701
@@ -190,10 +191,8 @@ class Session:
         ]
         if arm == ARMS[1]:
             self.probe = Probe(build_app())
-            self.tools.extend(
-                descriptor(t["name"], t["description"], t["inputSchema"])
-                for t in self.probe.tools()
-            )
+            tool = discovery_tool(self.probe)
+            self.tools.append(descriptor(tool["name"], tool["description"], tool["inputSchema"]))
         self.schemas = {t["function"]["name"]: t["function"]["parameters"] for t in self.tools}
 
     def call(self, name, args):
@@ -229,27 +228,16 @@ def signature(task, config):
     return canonical_json_sha256([RUNBOOK, BASE, INCIDENTS[task], KEY[task], vars(config)])
 
 
-def unique_object(items):
-    result = dict(items)
-    if len(result) != len(items):
-        raise ValueError("Duplicate field")
-    return result
-
-
-def decode(text):
-    return json.loads(text, parse_constant=reject_constant, object_pairs_hook=unique_object)
-
-
 def run_one(task, arm, rep, config, send):
     session = Session(task, arm)
     messages = [
-        dict(role="system", content=RUNBOOK),
+        dict(role="system", content=RUNBOOK + (DISCOVERY_HINT if arm == ARMS[1] else "")),
         dict(role="user", content=task + " " + INCIDENTS[task][0]),
     ]
     remaining = config.max_tokens
     start = perf_counter()
     requests = []
-    answer = {}
+    answer, parse_status = {}, "parse_error"
     for _ in range(config.max_turns):
         timeout = config.timeout - (perf_counter() - start)
         if timeout <= 0:
@@ -313,12 +301,7 @@ def run_one(task, arm, rep, config, send):
                 if choice["finish_reason"] != "stop":
                     raise ValueError
                 stop = "finished"
-                try:
-                    parsed = decode(message["content"])
-                    if isinstance(parsed, dict):
-                        answer = parsed
-                except (ValueError, TypeError, RecursionError):
-                    pass  # A non-JSON answer is a failed submission.
+                answer, parse_status = parse_answer(message["content"])
                 break
             if choice["finish_reason"] != "tool_calls" or len(calls) > 12:
                 raise ValueError
@@ -353,6 +336,7 @@ def run_one(task, arm, rep, config, send):
         stop=stop,
         requests=requests,
         trace=session.trace,
+        parse_status=parse_status,
         tokens=total("tokens"),
         api_usd=total("api_usd"),
         **grade(task, answer, session.trace),
@@ -519,7 +503,12 @@ def self_check(config=Config("fixture", "low")):
         index = len(messages) // 2 - 1
         if index < len(steps):
             call = dict(
-                type="function", id=str(index), function=dict(name=steps[index], arguments="{}")
+                type="function",
+                id=str(index),
+                function=dict(
+                    name=steps[index],
+                    arguments='{"mode":"compact"}' if steps[index] == "agentx_discover" else "{}",
+                ),
             )
             message = dict(role="assistant", tool_calls=[call])
             reason = "tool_calls"
