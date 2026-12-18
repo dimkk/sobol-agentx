@@ -6,16 +6,24 @@ import re
 
 from .paired_e2e_benchmark import reject_constant
 
+DISCOVERY_GUIDANCE = (
+    'Start with {"mode": "compact"} for an overview or {"scenario_id": "..."} for one scenario. '
+    "Use {} only if you need the full catalog."
+)
 DISCOVERY_HINT = (
-    '\nFor optional guidance use agentx_discover(mode="compact") or '
-    'agentx_discover(scenario_id="..."). Examples are not incident evidence.'
+    f"\nOptional guidance via agentx_discover. {DISCOVERY_GUIDANCE} "
+    "Examples are not incident evidence."
 )
 
 
 def incident_tools(probe, *names):
     """Project only the named read-only capabilities and discovery from one MCP listing."""
     tools = {t["name"]: t for t in probe.tools()}
-    return [tools[name] for name in ("agentx_discover", *names)]
+    discovery = {
+        **tools["agentx_discover"],
+        "description": f"Discover product scenarios. {DISCOVERY_GUIDANCE}",
+    }
+    return [discovery, *(tools[name] for name in names)]
 
 
 def finite_float(token):

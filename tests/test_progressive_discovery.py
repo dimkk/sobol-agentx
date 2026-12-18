@@ -71,6 +71,8 @@ def test_compact_read_only_incident_tools(bench, task, checks, budget):
     assert [t["function"]["name"] for t in extra] == ["agentx_discover", *checks]
     assert size(b.tools) - size(a.tools) <= budget
     listed = {t["name"]: t for t in b.probe.tools()}
+    assert extra[0]["function"]["parameters"] == listed["agentx_discover"]["inputSchema"]
+    assert b.call("agentx_discover", {}) == b.probe.call("agentx_discover", {"mode": "full"})
     for name in checks:
         assert listed[name]["annotations"]["readOnlyHint"]
         assert name not in a.schemas and a.call(name, {}).get("error")
@@ -116,7 +118,13 @@ def test_strict_answer(text, status):
 def test_row_diagnostics(bench, task, config, status):
     def send(payload, timeout):
         system = payload["messages"][0]["content"]
-        assert 'agentx_discover(mode="compact")' in system and "scenario_id=" in system
+        discovery = next(
+            t["function"] for t in payload["tools"] if t["function"]["name"] == "agentx_discover"
+        )
+        assert "agentx_discover" in system
+        for text in (system, discovery["description"]):
+            assert 'Start with {"mode": "compact"}' in text and '{"scenario_id": "..."}' in text
+            assert "Use {} only if you need the full catalog" in text
         content = {"exact_json": "{}", "fenced_json": "```json\n{}\n```", "parse_error": "invalid"}[
             status
         ]
