@@ -62,7 +62,7 @@ def test_unknown_scenario_only_lists_visible_ids():
 @pytest.mark.parametrize(
     "bench,task,checks,budget",
     [
-        (mat, "B3", ["matryoshka_check_guard"], 1450),
+        (mat, "B3", ["matryoshka_check_guard"], 1950),
         (pacer, "SP3", ["sp_audit_usage_and_cost", "sp_check_route_and_policy"], 3072),
     ],
 )
@@ -73,7 +73,15 @@ def test_compact_read_only_incident_tools(bench, task, checks, budget):
     assert [t["function"]["name"] for t in extra] == ["agentx_discover", *checks]
     assert size(b.tools) - size(a.tools) <= budget
     listed = {t["name"]: t for t in b.probe.tools()}
-    assert extra[0]["function"]["parameters"] == listed["agentx_discover"]["inputSchema"]
+    for tool in b.tools:
+        function = tool["function"]
+        schema = function["parameters"]
+        encoded = json.dumps(schema)
+        assert "patternProperties" not in encoded and "(?" not in encoded
+        assert schema == b.schemas[function["name"]]
+    for tool in extra:
+        function = tool["function"]
+        assert function["parameters"] == listed[function["name"]]["inputSchema"]
     assert b.call("agentx_discover", {}) == b.probe.call("agentx_discover", {"mode": "full"})
     for name in checks:
         assert listed[name]["annotations"]["readOnlyHint"]
@@ -354,12 +362,10 @@ def test_brief_budget_and_guard_wire_schema():
     detail = session.call("agentx_discover", {"mode": "brief", "scenario_id": "create_matryoshka"})
     assert size(detail) <= 1200 and "examples" not in detail["scenarios"][0]
     wire = session.tools[-1]["function"]["parameters"]
-    schema = session.schemas["matryoshka_check_guard"]
     Draft202012Validator.check_schema(wire)
     validate = Draft202012Validator(wire).is_valid
-    for name in schema["properties"]:
-        for value in (True, False, 0, -1, 2, "order", "DRAFT", "keeper", ["item"], None):
-            args = {"check": "order", name: value}
-            assert validate(args) == Draft202012Validator(schema).is_valid(args)
+    assert validate({"check": "order", "hold": False, "remaining_budget": 0})
+    assert not validate({"check": "order", "hold": 0})
+    assert not validate({"check": "order", "remaining_budget": -1})
     for extra in ("bad", "is_hold", "hold_extra", "hold\n"):
         assert not validate({"check": "order", extra: True})

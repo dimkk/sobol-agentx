@@ -237,36 +237,13 @@ DOMAIN = [
 ]
 
 
-def _guard_parameters(schema):
-    """Group identical scalar constraints on the wire only.
-
-    The MCP listing and local validation keep every property explicit. Generate
-    anchored alternatives from the same closed set so no extra fields are legal.
-    """
-    fields = dict(schema["properties"])
-    patterns = {}
-    for kind in ("boolean", "integer"):
-        names = [name for name, spec in fields.items() if spec.get("type") == kind]
-        rule = fields[names[0]]
-        names = [name for name in names if fields[name] == rule]
-        patterns["^(" + "|".join(map(re.escape, names)) + r")$(?!\n)"] = rule
-        for name in names:
-            del fields[name]
-    fields["action"] = {**fields["action"], "description": "Exact scope ID."}
-    return {**schema, "properties": fields, "patternProperties": patterns}
-
-
 def descriptor(tool):
     return {
         "type": "function",
         "function": {
             "name": tool["name"],
             "description": tool["description"],
-            "parameters": (
-                _guard_parameters(tool["inputSchema"])
-                if tool["name"] == "matryoshka_check_guard"
-                else tool["inputSchema"]
-            ),
+            "parameters": tool["inputSchema"],
         },
     }
 

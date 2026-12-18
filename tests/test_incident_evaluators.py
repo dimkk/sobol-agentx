@@ -317,6 +317,35 @@ def test_completion_guard(evaluate, status, facts, verdict, reason, recommendati
     )
 
 
+@pytest.mark.parametrize(
+    "status,pending,progress,recommendation",
+    [
+        ("BLOCKED", True, False, "BLOCKED"),
+        ("DONE", False, True, "DRAFT"),
+        ("COMPLETED", False, True, "DRAFT"),
+        ("DRAFT", False, True, "DRAFT"),
+    ],
+)
+def test_unadmitted_status_consistency(evaluate, status, pending, progress, recommendation):
+    facts = dict(
+        admitted=False,
+        proposed_status=status,
+        has_open_or_blocked_items=pending,
+        has_completed_work=progress,
+    )
+    admission = evaluate(GUARD, check="admission", **facts)
+    assert admission["verdict"] == "DENY"
+    assert admission["recommended_status"] == recommendation
+    completion = evaluate(GUARD, check="completion", **facts)
+    if status == recommendation:
+        assert completion["verdict"] == "ALLOW"
+        assert "recommended_status" not in completion
+    else:
+        assert completion["verdict"] == "DENY"
+        assert completion["reason"] == "G01_UNADMITTED_DRAFT"
+        assert completion["recommended_status"] == recommendation
+
+
 def test_partial_coverage_survives_other_decisions(evaluate):
     for status, verdict, recommendation in [
         ("DONE", "DENY", "PARTIAL"),

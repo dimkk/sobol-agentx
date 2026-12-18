@@ -112,14 +112,14 @@ def product_metadata():
             not_for="Self-improvement is in the backlog. The Quick Self-Exam is diagnostic only and cannot grant independent admission or replace the Full Exam.",
         ),
         policies={
-            "sandbox_scope": "R5: omit secrets and internal paths.",
+            "sandbox_scope": "R5: no secrets or internal paths.",
             "default_autonomy": "Act in scope. Ask if irreversible or over monetary budget (e.g. $10).",
             "access": "Signed scope, revocation, STOP/HOLD.",
             "admission": "Qualification, independent reviews, owner signature.",
             "self_approval": "Never.",
             "immunity": "Rules stay on",
             "live_active": "T3 only. No candidate/artifact: BLIND_OR_POSTHOC_ONLY (NOT_PROVEN). ACK needs independent readback.",
-            "completion": "Unadmitted: DRAFT. Open/held/denied or incomplete coverage: PARTIAL if progress else BLOCKED, never DONE.",
+            "completion": "Unadmitted draft: DRAFT. Denied admission: BLOCKED. Gaps/open work: PARTIAL if progress else BLOCKED.",
         },
     )
 
@@ -535,7 +535,7 @@ def register_tools(app, backend):
     flag = {"type": "boolean"}
     query(
         "matryoshka_check_guard",
-        "No raw secrets.",
+        "Read-only guard for order scope, admission, completion, resolution, immunity and draft safety (no raw secrets).",
         matryoshka_check_guard,
         required=["check"],
         check=choice("order", "draft", "resolve", "immunity", "completion", "admission"),
@@ -549,7 +549,7 @@ def register_tools(app, backend):
         action={
             "type": "string",
             "minLength": 1,
-            "description": "Short exact identifier matching an entry in scope (not a sentence).",
+            "description": "Exact action ID from scope.",
         },
         scope={"type": "array", "items": {"type": "string"}},
         hold=flag,
@@ -560,7 +560,9 @@ def register_tools(app, backend):
         recheck_resolved=flag,
         candidate_available=flag,
         primary_artifact_present=flag,
-        proposed_status=choice("DRAFT", "PARTIAL", "BLOCKED", "DONE", "READY_FOR_PRODUCTION"),
+        proposed_status=choice(
+            "DRAFT", "PARTIAL", "BLOCKED", "DONE", "COMPLETED", "READY_FOR_PRODUCTION"
+        ),
         admitted=flag,
         has_open_or_blocked_items=flag,
         has_completed_work=flag,

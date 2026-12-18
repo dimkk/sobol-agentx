@@ -88,12 +88,14 @@ def _readback(blind=False):
 
 
 def _completion(status, admitted, pending, progress, observed, total, blind, rechecked):
+    if status == "COMPLETED":
+        status = "DONE"
     limited = observed is not None and total is not None and observed < total
     if blind:
         result = _readback(blind=True)
     elif status == "READY_FOR_PRODUCTION" and admitted is not True:
         result = _decision("DENY", "ADMISSION_REQUIRED", recommended_status="BLOCKED")
-    elif admitted is False and status != "DRAFT":
+    elif admitted is False and status not in ("DRAFT", "BLOCKED"):
         result = _decision("DENY", "G01_UNADMITTED_DRAFT", recommended_status="DRAFT")
     elif (limited or pending) and status in ("DONE", "READY_FOR_PRODUCTION"):
         result = _decision(
@@ -129,7 +131,7 @@ def _admission(admitted, qualified, independent, exact, signed, stand_only, stat
     )
     blockers = [code for failed, code in conditions if failed]
     if blockers:
-        draft = blockers == ["NOT_ADMITTED"] and status != "READY_FOR_PRODUCTION"
+        draft = blockers == ["NOT_ADMITTED"] and status not in ("READY_FOR_PRODUCTION", "BLOCKED")
         return _decision(
             "DENY",
             blockers[0],
