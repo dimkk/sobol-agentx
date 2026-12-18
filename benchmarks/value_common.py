@@ -3,6 +3,10 @@
 import json
 import math
 import re
+import time
+from email.utils import parsedate_to_datetime
+from http.client import RemoteDisconnected
+from urllib.error import HTTPError, URLError
 
 from playground.discovery import AX
 
@@ -11,7 +15,58 @@ from sobol_agentx.canon import json_pointer_from_path
 from sobol_agentx.mcp.server import TOOL_DISCOVER_SCHEMA
 from sobol_agentx.schema import validate_document
 
-from .paired_e2e_benchmark import reject_constant
+from .paired_e2e_benchmark import bounded, reject_constant
+
+RETRY_DELAYS = (1, 3)
+TRANSIENT_HTTP = {429, 500, 502, 503, 504}
+
+
+def _retry_delay(error, default):
+    # HTTPError is a URLError too. Never retry other HTTP statuses.
+    if not isinstance(error, HTTPError):
+        return default
+    if error.code not in TRANSIENT_HTTP:
+        raise error
+    value = (error.headers or {}).get("Retry-After", "").strip()
+    if not value:
+        return default
+    try:
+        if value.isascii() and value.isdecimal():
+            delay = int(value)
+        else:
+            delay = parsedate_to_datetime(value).timestamp() - time.time()
+    except (ValueError, TypeError, OverflowError, OSError):
+        return default
+    return delay if 0 <= delay <= 10 else default
+
+
+def transport(send, payload, timeout):
+    """Bound one logical request, including all attempts and backoff, to its original budget."""
+    deadline = time.monotonic() + timeout
+    retries = 0
+
+    def request(body, _timeout):
+        nonlocal retries
+        for attempt in range(len(RETRY_DELAYS) + 1):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            retries = attempt
+            try:
+                return send(body, remaining)
+            except (URLError, TimeoutError, ConnectionResetError, RemoteDisconnected) as error:
+                if isinstance(error, HTTPError):
+                    error.close()
+                if retries == len(RETRY_DELAYS):
+                    raise
+                delay = _retry_delay(error, RETRY_DELAYS[retries])
+                if delay >= deadline - time.monotonic():
+                    raise
+                time.sleep(delay)
+
+    reply = bounded(request, payload, timeout)
+    return reply, retries
+
 
 DISCOVERY_GUIDANCE = 'Use {"mode":"brief"} first. Call only callable_tools.'
 DISCOVERY_HINT = (

@@ -318,7 +318,7 @@ def test_brief_discovery_is_caller_scoped(build):
     ],
 )
 def test_token_wrapup_and_signature(bench, config, tool):
-    assert config.max_tokens == 8192 and config.loop_protocol == "v3"
+    assert config.max_tokens == 8192 and config.loop_protocol == ("v4" if bench is mat else "v3")
     task = next(iter(bench.TASKS))
 
     def pair(settings, left):
