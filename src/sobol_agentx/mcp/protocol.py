@@ -94,7 +94,7 @@ def parse_json_line(line: str | bytes) -> tuple[dict[str, Any] | None, dict[str,
     try:
         text = line.decode("utf-8") if isinstance(line, bytes) else line
         message = json.loads(text)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         return None, error_response(
             None,
             PARSE_ERROR,

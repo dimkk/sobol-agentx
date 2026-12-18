@@ -6,6 +6,7 @@ text/value transform used before feedback events are persisted.
 
 from __future__ import annotations
 
+import base64
 import re
 from typing import Any
 
@@ -20,8 +21,8 @@ _SK_RE = re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{8,}")
 _GH_RE = re.compile(r"\bgh[pousr]_[A-Za-z0-9]{8,}")
 _GH_PAT_RE = re.compile(r"\bgithub[_]pat_[A-Za-z0-9_]{8,}")
 _AWS_RE = re.compile(r"\bAKIA[0-9A-Z]{16}\b")
-_DQ_STR = r"\"[^\"\\\r\n]*(?:\\[^\r\n]?[^\"\\\r\n]*)*(?:\"|$)"
-_SQ_STR = r"'[^'\\\r\n]*(?:\\[^\r\n]?[^'\\\r\n]*)*(?:'|$)"
+_DQ_STR = r"\"[^\"\\\r\n]*(?:\\[^\r\n]?+[^\"\\\r\n]*)*(?:\"|$)"
+_SQ_STR = r"'[^'\\\r\n]*(?:\\[^\r\n]?+[^'\\\r\n]*)*(?:'|$)"
 _KEY_VALUE_SECRET_RE = re.compile(
     r"(?i)(?:[\"']\b(?:password|passwd|secret|client_secret|api[_-]?key"
     r"|access[_-]?token|refresh[_-]?token|(?:set-)?cookie)\b[\"']\s*[:=]\s*"
@@ -33,9 +34,9 @@ _KEY_VALUE_SECRET_RE = re.compile(
 )
 _WIN_QUOTED_PATH_RE = re.compile(
     r"(?i)(?:\"(?:[A-Za-z]:\\{1,2}|\\{2,4}[A-Za-z0-9._-]+\\{1,2})"
-    r"[^\"\\\r\n]*(?:\\[^\r\n]?[^\"\\\r\n]*)*(?:\"|$)"
+    r"[^\"\\\r\n]*(?:\\[^\r\n]?+[^\"\\\r\n]*)*(?:\"|$)"
     r"|'(?:[A-Za-z]:\\{1,2}|\\{2,4}[A-Za-z0-9._-]+\\{1,2})"
-    r"[^'\\\r\n]*(?:\\[^\r\n]?[^'\\\r\n]*)*(?:'|$))"
+    r"[^'\\\r\n]*(?:\\[^\r\n]?+[^'\\\r\n]*)*(?:'|$))"
 )
 _WIN_USER_PATH_RE = re.compile(
     r"(?i)(?:\b[A-Za-z]:\\{1,2}[^\s\"'<>|,}\]]+|\\{2,4}[A-Za-z0-9._-]+\\{1,2}[^\s\"'<>|,}\]]+)"
@@ -47,7 +48,11 @@ _EMAIL_RE = re.compile(
     r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}" + "@" + r"[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}"
 )
 
-_PATTERNS: tuple[re.Pattern[str], ...] = (
+_SECRET_PATTERNS = (
+    re.compile(
+        r"\b(?:AIza[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|rk_live_[A-Za-z0-9]{10,})"
+    ),
+    re.compile(r"(?i)\bhttps?://[^/\s@]+@"),
     _BEARER_RE,
     _JWT_RE,
     _SK_RE,
@@ -55,6 +60,9 @@ _PATTERNS: tuple[re.Pattern[str], ...] = (
     _GH_PAT_RE,
     _AWS_RE,
     _KEY_VALUE_SECRET_RE,
+)
+_PATTERNS = (
+    *_SECRET_PATTERNS,
     _WIN_QUOTED_PATH_RE,
     _WIN_USER_PATH_RE,
     _POSIX_USER_PATH_RE,
@@ -83,11 +91,45 @@ def _redact_pem_blocks(text: str) -> str:
     return "".join(out)
 
 
+_OPAQUE = {
+    "encrypted_content",
+    "thought_signature",
+    "redacted_thinking",
+    "reasoning_content",
+    "signature",
+}
+_OPAQUE_FIELD = re.compile(r"(?i)\b(?:" + "|".join(sorted(_OPAQUE)) + r""")["']?\s*[:=]""")
+_ENCODED = re.compile(r"[A-Za-z0-9_+/-]{12,}={0,2}")
+
+
+def _has_secret(text: str) -> bool:
+    return bool(_OPAQUE_FIELD.search(text)) or any(p.search(text) for p in _SECRET_PATTERNS)
+
+
+def _redact_encoded(match: re.Match[str]) -> str:
+    raw = match.group()
+    try:
+        decoded = base64.b64decode(raw + "===", altchars=b"-_").decode("utf-8")
+    except ValueError:
+        return raw
+    return REDACTED if _has_secret(decoded) else raw
+
+
 def redact_text(text: str) -> str:
     """Replace secrets and personal identifiers in text with ``[REDACTED]``."""
     if not isinstance(text, str) or not text:
         return text
-    result = _redact_pem_blocks(text)
+    # Opaque assignments can contain nested values. Drop the whole excerpt.
+    if _OPAQUE_FIELD.search(text):
+        return REDACTED
+    # Preserve the original spelling of benign URLs and digests.
+    if "%" in text:
+        decoded = re.sub(r"%([0-9a-fA-F]{2})", lambda m: chr(int(m[1], 16)), text)
+        if decoded != text and (
+            _has_secret(decoded) or _ENCODED.sub(_redact_encoded, decoded) != decoded
+        ):
+            return REDACTED
+    result = _ENCODED.sub(_redact_encoded, _redact_pem_blocks(text))
     for pattern in _PATTERNS:
         result = pattern.sub(REDACTED, result)
     if "@" in result:
@@ -100,7 +142,11 @@ def redact_value(value: Any) -> Any:
     if isinstance(value, str):
         return redact_text(value)
     if isinstance(value, dict):
-        return {key: redact_value(item) for key, item in value.items()}
+        return {
+            key: redact_value(item)
+            for key, item in value.items()
+            if str(key).lower() not in _OPAQUE
+        }
     if isinstance(value, list):
         return [redact_value(item) for item in value]
     if isinstance(value, tuple):
@@ -110,8 +156,4 @@ def redact_value(value: Any) -> Any:
 
 def contains_redacted(text: str) -> bool:
     """Return True when at least one redaction pattern matched the input text."""
-    if _PK_MARK in text and _PEM_BEGIN_RE.search(text) is not None:
-        return True
-    if any(pattern.search(text) for pattern in _PATTERNS):
-        return True
-    return "@" in text and _EMAIL_RE.search(text) is not None
+    return redact_text(text) != text

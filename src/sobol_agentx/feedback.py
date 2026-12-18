@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import threading
 import time
 from collections import deque
@@ -159,9 +160,32 @@ class JsonlFileFeedbackSink:
 
     name = "jsonl_file"
 
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, *, max_bytes: int = 8 * 1024 * 1024) -> None:
+        if max_bytes <= 0:
+            raise ValueError("File limit must be positive")
+        self.max_bytes = max_bytes
         self.path = Path(path)
         self._lock = threading.Lock()
+
+    def _open(self, flags: int) -> int:
+        if os.path.islink(self.path):
+            raise OSError("Feedback path must not be a symbolic link")
+        flags |= (
+            getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+        )
+        fd = os.open(self.path, flags, 0o600)
+        try:
+            info = os.fstat(fd)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1
+                or info.st_size > self.max_bytes
+            ):
+                raise OSError("Unsafe or oversized feedback file")
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
 
     def iter_events(self) -> list[dict[str, Any]]:
         """Read persisted JSONL events splitting strictly on LF (U+2028/U+2029 safe)."""
@@ -169,7 +193,9 @@ class JsonlFileFeedbackSink:
             return []
         events: list[dict[str, Any]] = []
         try:
-            with self.path.open("r", encoding="utf-8", errors="replace", newline="\n") as handle:
+            with os.fdopen(
+                self._open(os.O_RDONLY), "r", encoding="utf-8", errors="replace", newline="\n"
+            ) as handle:
                 for raw_line in handle:
                     line = raw_line.rstrip("\r\n")
                     if not line.strip():
@@ -197,28 +223,15 @@ class JsonlFileFeedbackSink:
             if parent and not parent.exists():
                 parent.mkdir(parents=True, exist_ok=True)
             flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
-            if hasattr(os, "O_BINARY"):
-                flags |= os.O_BINARY
-            fd = os.open(str(self.path), flags, 0o600)
-            try:
-                fh = os.fdopen(fd, "ab", closefd=True)
-                try:
-                    fh.write(payload)
-                    fh.flush()
-                    os.fsync(fh.fileno())
-                finally:
-                    fh.close()
-            except Exception:
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
-                raise
-            if os.name != "nt":
-                try:
-                    os.chmod(self.path, 0o600)
-                except OSError:
-                    pass
+            with os.fdopen(self._open(flags), "ab") as fh:
+                fd = fh.fileno()
+                if os.fstat(fd).st_size + len(payload) > self.max_bytes:
+                    raise OSError("Feedback file full. Rotate before retrying.")
+                if hasattr(os, "fchmod"):
+                    os.fchmod(fd, 0o600)
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fd)
 
 
 def _parse_iso_timestamp(value: Any) -> float | None:

@@ -701,6 +701,9 @@
   </main>
   <script>
     "use strict";
+    function statusClass(status) {
+      return ["supported", "gated", "unsupported"].includes(status) ? "tag " + status : "tag";
+    }
     const $ = (id) => document.getElementById(id),
       replay = document.documentElement.dataset.replay === "yes";
     const node = (tag, text, cls) => {
@@ -863,7 +866,7 @@
         if (!requirements) continue;
         const line = node("p");
         line.append(
-          node("span", item.status, "tag " + item.status),
+          node("span", item.status, statusClass(item.status)),
           node("strong", " " + (item.title || item.name) + " · "),
           requirements,
         );
@@ -891,7 +894,7 @@
       $("stories").replaceChildren();
       for (const s of spec.scenarios) {
         const b = node("button", s.title);
-        b.append(node("span", s.status, "tag " + s.status));
+        b.append(node("span", s.status, statusClass(s.status)));
         const limits = boundaries(s);
         if (limits) b.append(node("small", limits));
         b.onclick = () => select(s);
@@ -1161,13 +1164,14 @@
         "tag " + (r.passed ? "pass" : "fail"),
       );
       const facts = [];
-      function flatten(o) {
+      function flatten(o, depth = 0) {
+        if (depth > 20) return;
         if (!o || typeof o !== "object") return;
         for (const [k, v] of Object.entries(o)) {
           if (Array.isArray(v))
             facts.push(k + " · " + (v.length && v.length <= 7 && v.every(x => typeof x === "string")
               ? v.join(" → ") : v.length));
-          else if (v && typeof v === "object") flatten(v);
+          else if (v && typeof v === "object") flatten(v, depth + 1);
           else facts.push(k + " · " + String(v));
         }
       }

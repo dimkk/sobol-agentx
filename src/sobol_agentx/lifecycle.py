@@ -355,21 +355,55 @@ class PlanRecord:
 class InMemoryPlanStore:
     """In-memory plan and idempotency store."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        max_entries: int = 1024,
+        ttl_seconds: float = 3600,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        if max_entries < 1 or ttl_seconds <= 0:
+            raise ValueError("Plan limits must be positive")
+        self.max_entries = max_entries
+        self.ttl_seconds = ttl_seconds
+        self.clock = clock
         self.plans: dict[str, PlanRecord] = {}
         self.idempotency: dict[str, dict[str, Any]] = {}
+        self._expires: dict[str, float] = {}
+
+    def _prune(self, *, inserting: bool = False) -> None:
+        now = self.clock()
+        while self._expires:
+            oldest = next(iter(self._expires))
+            if self._expires[oldest] > now and not (
+                inserting and len(self.plans) >= self.max_entries
+            ):
+                break
+            del self._expires[oldest]
+            record = self.plans.pop(oldest)
+            key = record.handle.idempotency_key
+            if self.idempotency.get(key, {}).get("plan_id") == oldest:
+                del self.idempotency[key]
 
     def put_plan(self, record: PlanRecord) -> None:
+        if record.handle.plan_id in self.plans:
+            raise ValueError("Duplicate plan ID")
+        self._prune(inserting=True)
         self.plans[record.handle.plan_id] = record
+        self._expires[record.handle.plan_id] = self.clock() + self.ttl_seconds
 
     def get_plan(self, plan_id: str) -> PlanRecord | None:
+        self._prune()
         return self.plans.get(plan_id)
 
     def get_idempotent(self, key: str) -> dict[str, Any] | None:
+        self._prune()
         return self.idempotency.get(key)
 
     def put_idempotent(self, key: str, entry: dict[str, Any]) -> None:
-        self.idempotency[key] = entry
+        record = self.get_plan(entry["plan_id"])
+        if record and record.handle.idempotency_key == key:
+            self.idempotency[key] = entry
 
 
 @runtime_checkable
@@ -544,6 +578,47 @@ class MutationLifecycle:
             )
         return arguments[field_name]
 
+    def _bound_plan(self, plan_id: str, capability_name: str, caller: CallerContext) -> PlanRecord:
+        record = self.store.get_plan(plan_id)
+        if record is None:
+            raise AgentXError(
+                make_problem(
+                    code="E_PLAN_NOT_FOUND",
+                    title="Plan not found",
+                    status=404,
+                    detail=f"Plan '{plan_id}' does not exist or has expired.",
+                    retryable=False,
+                    recovery_hints=[
+                        f"Call plan_{capability_name} again to obtain a fresh plan_handle."
+                    ],
+                    correlation_id=caller.correlation_id,
+                )
+            )
+        if record.capability_name != capability_name:
+            raise AgentXError(
+                make_problem(
+                    code="E_PLAN_CAPABILITY_MISMATCH",
+                    title="Plan capability mismatch",
+                    status=409,
+                    detail="The plan was created for a different capability.",
+                    retryable=False,
+                    recovery_hints=[f"Call plan_{capability_name} to create a matching plan."],
+                    correlation_id=caller.correlation_id,
+                )
+            )
+        if record.caller_subject and record.caller_subject != caller.subject:
+            raise AgentXError(
+                make_problem(
+                    code="E_PLAN_CALLER_MISMATCH",
+                    title="Plan caller mismatch",
+                    status=403,
+                    detail="Only the original caller can use this plan.",
+                    recovery_hints=["Create a new plan for the current caller."],
+                    correlation_id=caller.correlation_id,
+                )
+            )
+        return record
+
     def plan(
         self,
         capability_name: str,
@@ -656,30 +731,17 @@ class MutationLifecycle:
                 )
             )
         expected_revision = int(expected_revision_raw)
-        record = self.store.get_plan(plan_id)
-        if record is None:
-            raise AgentXError(
-                make_problem(
-                    code="E_PLAN_NOT_FOUND",
-                    title="Plan not found",
-                    status=404,
-                    detail=f"Plan '{plan_id}' does not exist or has expired.",
-                    retryable=False,
-                    recovery_hints=[f"Call plan_{capability_name} again to obtain a fresh plan_handle."],
-                    correlation_id=caller.correlation_id,
-                )
-            )
-        if record.capability_name != capability_name:
-            raise AgentXError(
-                make_problem(
-                    code="E_PLAN_CAPABILITY_MISMATCH",
-                    title="Plan capability mismatch",
-                    status=409,
-                    detail="The plan was created for a different capability.",
-                    retryable=False,
-                    recovery_hints=[f"Call plan_{capability_name} to create a matching plan."],
-                    correlation_id=caller.correlation_id,
-                )
+        record = self._bound_plan(plan_id, capability_name, caller)
+        if capability.requires_confirmation and arguments.get("confirm_plan_id") != plan_id:
+            return LifecycleResult.build(
+                phase="apply",
+                status="needs_confirmation",
+                budget=self.budget_factory(),
+                error=ErrorEnvelope.from_items(
+                    "E_CONFIRMATION_REQUIRED",
+                    "After approval, supply confirm_plan_id matching this plan_id.",
+                    [],
+                ),
             )
         existing = self.store.get_idempotent(idempotency_key)
         if existing is not None:
@@ -808,19 +870,7 @@ class MutationLifecycle:
         self._authorize(capability, caller, arguments)
         driver = self._driver_for(capability_name)
         plan_id = str(self._require_field(arguments, "plan_id", "E_PLAN_REQUIRED"))
-        record = self.store.get_plan(plan_id)
-        if record is None:
-            raise AgentXError(
-                make_problem(
-                    code="E_PLAN_NOT_FOUND",
-                    title="Plan not found",
-                    status=404,
-                    detail=f"Plan '{plan_id}' does not exist or has expired.",
-                    retryable=False,
-                    recovery_hints=[f"Call plan_{capability_name} and apply it first."],
-                    correlation_id=caller.correlation_id,
-                )
-            )
+        record = self._bound_plan(plan_id, capability_name, caller)
         if not record.applied:
             raise AgentXError(
                 make_problem(
@@ -915,19 +965,7 @@ class MutationLifecycle:
                 )
             )
         expected_revision = int(expected_revision_raw)
-        record = self.store.get_plan(plan_id)
-        if record is None:
-            raise AgentXError(
-                make_problem(
-                    code="E_PLAN_NOT_FOUND",
-                    title="Plan not found",
-                    status=404,
-                    detail=f"Plan '{plan_id}' does not exist or has expired.",
-                    retryable=False,
-                    recovery_hints=[f"Call plan_{capability_name} and apply it first."],
-                    correlation_id=caller.correlation_id,
-                )
-            )
+        record = self._bound_plan(plan_id, capability_name, caller)
         if not record.applied:
             raise AgentXError(
                 make_problem(
@@ -944,7 +982,7 @@ class MutationLifecycle:
         try:
             budget.consume_step()
             current_revision = int(driver.current_revision(record.payload))
-            if current_revision != expected_revision:
+            if current_revision != expected_revision or record.applied_revision != expected_revision:
                 raise AgentXError(
                     make_problem(
                         code="E_REVISION_CONFLICT",

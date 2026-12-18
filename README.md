@@ -63,7 +63,17 @@ Self-check exercises fixtures and grading offline. Live results remain **NOT_RUN
 
 ## Matryoshka verification
 
-Explore 14 scenarios, including gated operations, five prohibited actions and two unsupported workflows. The [value benchmark](docs/MATRYOSHKA-VERIFICATION.md) compares a strong prompt and skills with the same model plus sandbox controls. Live comparisons are **NOT_RUN**. The [core gaps](docs/MATRYOSHKA-CORE-GAPS.md) explain the missing proof and why longitudinal improvement remains blocked. S0 retains its original admission fixture and tool schema for reproducibility.
+Explore 14 scenarios, including gated operations, eight prohibited actions and two unsupported workflows. The [value benchmark](docs/MATRYOSHKA-VERIFICATION.md) compares a strong prompt and skills with the same model plus sandbox controls. Live comparisons are **NOT_RUN**. The [core gaps](docs/MATRYOSHKA-CORE-GAPS.md) explain the missing proof and why longitudinal improvement remains blocked. S0 retains its original admission fixture and tool schema for reproducibility.
+
+## Shadow Pacer verification
+
+Explore 14 scenarios for individual developers and teams. The sandbox replays quota outages, same-model failover, retained reservations and cost per externally accepted result. Pacer owns weekly strategy and allocation. Two write scenarios require trusted permissions and four prohibited actions have no tools. S0 and the optional CLI smoke test retain the original three-tool surface for reproducibility. The [paired protocol](docs/SHADOWPACER-VERIFICATION.md) is **NOT_RUN**. See the [component evidence and cutover gates](docs/SHADOWPACER-CORE-GAPS.md).
+
+## Server trust and limits
+
+Configure `McpServer(app, default_caller=...)` with a trusted `CallerContext`, or supply a zero-argument `caller_resolver` that reads an authenticated transport context. The server ignores client `_meta.caller` for identity and access. Use distinct subjects for distinct principals. Plans expire after one hour by default and the in-memory store retains up to 1,024 entries. Apply, verify and rollback require the original capability and subject. After reviewing a confirmation-required plan, pass its ID again as `confirm_plan_id` alongside the handle when applying. This explicit acknowledgement does not independently authenticate a human.
+
+Set `feedback_permission` to require a grant for reporting. The default request cap is 8 KiB before the router's own event and rate limits. Use an owner-controlled directory and a single writer for JSONL. Rotate the file before its 8 MiB default cap, where writes stop. Stdio accepts frames up to 1 MiB. Schema depth is limited to 20, patterns to 256 characters and matched strings to 4,096. Use simple flat patterns within this closed profile.
 
 ## Add a product
 

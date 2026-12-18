@@ -131,6 +131,17 @@ def _phase_schema(capability: Capability, phase: str) -> dict[str, Any]:
             "required": ["plan_id", "expected_revision", "document_sha256", "idempotency_key"],
             "properties": {
                 "plan_id": {"type": "string", "pattern": "^plan_[A-Za-z0-9._:-]{8,120}$"},
+                **(
+                    {
+                        "confirm_plan_id": {
+                            "type": "string",
+                            "maxLength": 125,
+                            "description": "After approval, repeat the reviewed plan_id here.",
+                        }
+                    }
+                    if capability.requires_confirmation
+                    else {}
+                ),
                 "expected_revision": {"type": "integer", "minimum": 0},
                 "document_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
                 "idempotency_key": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{8,128}$"},
@@ -255,18 +266,37 @@ def _builtin_tool_descriptors() -> list[dict[str, Any]]:
 class McpServer:
     """MCP server exposing AgentX discovery, product tools, resources and prompts."""
 
-    def __init__(self, app: AgentXApp) -> None:
+    def __init__(
+        self,
+        app: AgentXApp,
+        *,
+        default_caller: CallerContext | None = None,
+        caller_resolver: Callable[[], CallerContext] | None = None,
+        feedback_permission: str | None = None,
+        max_feedback_bytes: int = 8192,
+    ) -> None:
         self.app = app
+        self.default_caller = default_caller or app.default_caller
+        self.caller_resolver = caller_resolver
+        if max_feedback_bytes < 1 or (
+            feedback_permission is not None and not feedback_permission.strip()
+        ):
+            raise ValueError("Invalid feedback limits or permission")
+        self.max_feedback_bytes = max_feedback_bytes
+        self.feedback_capability = Capability(
+            TOOL_REPORT_FEEDBACK,
+            "Report feedback",
+            app.feedback_router.report,
+            permission=feedback_permission,
+        )
 
-    # ------------------------------------------------------------------ plumbing
-    def _caller_from(self, params: Mapping[str, Any]) -> CallerContext:
-        meta = params.get("_meta")
-        raw: Any = None
-        if isinstance(meta, Mapping):
-            raw = meta.get("caller")
-        if raw is not None and not isinstance(raw, (Mapping, CallerContext)):
-            raw = None
-        return self.app.policy.resolve_caller(raw, default=self.app.default_caller)
+    def _trusted_caller(self) -> CallerContext:
+        # A transport may bind an authenticated principal via a context variable.
+        # Neither the callback nor the fallback receives client metadata.
+        caller = self.caller_resolver() if self.caller_resolver else self.default_caller
+        if not isinstance(caller, CallerContext):
+            raise TypeError("Expected an authenticated CallerContext")
+        return self.app.policy.resolve_caller(caller)
 
     def _with_correlation(self, caller: CallerContext) -> CallerContext:
         if caller.correlation_id:
@@ -350,13 +380,12 @@ class McpServer:
         return result
 
     # ------------------------------------------------------------------ initialize
-    def _initialize(self, params: Mapping[str, Any]) -> dict[str, Any]:
+    def _initialize(self, params: Mapping[str, Any], caller: CallerContext) -> dict[str, Any]:
         requested = params.get("protocolVersion")
         if isinstance(requested, str) and requested in SUPPORTED_PROTOCOL_VERSIONS:
             protocol_version = requested
         else:
             protocol_version = MCP_PROTOCOL_VERSION
-        caller = self._caller_from(params)
         return {
             "protocolVersion": protocol_version,
             "capabilities": {
@@ -380,19 +409,30 @@ class McpServer:
                     tools.append(_phase_tool_descriptor(capability, phase))
             else:
                 tools.append(capability.to_tool_descriptor())
-        tools.extend(_builtin_tool_descriptors())
+        for tool in _builtin_tool_descriptors():
+            if (
+                tool["name"] != TOOL_REPORT_FEEDBACK
+                or self.app.policy.authorize(caller, self.feedback_capability, {}).allowed
+            ):
+                tools.append(tool)
         tools.sort(key=lambda item: str(item["name"]))
         return tools
 
     def _format_tool_result(self, payload: Mapping[str, Any], *, is_error: bool) -> dict[str, Any]:
-        text = json.dumps(
-            dict(payload), ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        )
+        text = json.dumps(dict(payload), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         return {
             "content": [{"type": "text", "text": text}],
             "structuredContent": dict(payload),
             "isError": bool(is_error),
         }
+
+    def _catalog(
+        self, caller: CallerContext, *, include_unavailable: bool = True, tag: str | None = None
+    ) -> dict[str, Any]:
+        catalog = self.app.catalog(caller, include_unavailable=include_unavailable, tag=tag)
+        if not self.app.policy.authorize(caller, self.feedback_capability, {}).allowed:
+            catalog["feedback"]["enabled"] = False
+        return catalog
 
     def _call_tool_impl(
         self,
@@ -407,7 +447,7 @@ class McpServer:
             tag = arguments.get("tag")
             return {
                 "ok": True,
-                **app.catalog(caller, include_unavailable=include_unavailable, tag=tag),
+                **self._catalog(caller, include_unavailable=include_unavailable, tag=tag),
             }
         if name == TOOL_SCENARIO_DETAIL:
             self._validate_arguments(TOOL_SCENARIO_DETAIL_SCHEMA, arguments, caller)
@@ -424,15 +464,22 @@ class McpServer:
                         correlation_id=caller.correlation_id,
                     )
                 )
-            detail = app.scenarios.detail(
-                scenario_id, app.capabilities, app.policy, caller
-            )
+            detail = app.scenarios.detail(scenario_id, app.capabilities, app.policy, caller)
             return {"ok": True, **detail}
         if name == TOOL_REPORT_FEEDBACK:
+            self._authorize(self.feedback_capability, caller, arguments)
+            if len(canonical_json(arguments).encode("utf-8")) > self.max_feedback_bytes:
+                raise AgentXError(
+                    make_problem(
+                        code="E_FEEDBACK_TOO_LARGE",
+                        title="Feedback too large",
+                        status=413,
+                        detail="Feedback exceeds the server byte limit.",
+                        recovery_hints=["Shorten the summary and excerpt."],
+                    )
+                )
             self._validate_arguments(TOOL_REPORT_FEEDBACK_SCHEMA, arguments, caller)
-            receipt = app.feedback_router.report(
-                arguments, correlation_id=caller.correlation_id
-            )
+            receipt = app.feedback_router.report(arguments, correlation_id=caller.correlation_id)
             return {"ok": True, **receipt.to_dict()}
         capability = app.capabilities.get(name)
         if capability is not None:
@@ -575,8 +622,8 @@ class McpServer:
             )
         )
 
-    def _tools_call(self, params: Mapping[str, Any]) -> dict[str, Any]:
-        caller = self._with_correlation(self._caller_from(params))
+    def _tools_call(self, params: Mapping[str, Any], caller: CallerContext) -> dict[str, Any]:
+        caller = self._with_correlation(caller)
         name = params.get("name")
         arguments = params.get("arguments")
         if arguments is None:
@@ -662,7 +709,7 @@ class McpServer:
     def _resources_read(self, uri: str, caller: CallerContext) -> dict[str, Any]:
         app = self.app
         if uri == RESOURCE_SCENARIOS:
-            payload: dict[str, Any] = app.catalog(caller)
+            payload: dict[str, Any] = self._catalog(caller)
         elif uri.startswith(RESOURCE_SCENARIO_PREFIX):
             scenario_id = uri[len(RESOURCE_SCENARIO_PREFIX) :]
             scenario = app.scenarios.get(scenario_id)
@@ -826,15 +873,15 @@ class McpServer:
 
     # ------------------------------------------------------------------- dispatch
     def _dispatch(self, method: str, params: Mapping[str, Any]) -> dict[str, Any]:
-        caller = self._caller_from(params)
+        caller = self._trusted_caller()
         if method == METHOD_INITIALIZE:
-            return self._initialize(params)
+            return self._initialize(params, caller)
         if method == METHOD_PING:
             return {}
         if method == METHOD_TOOLS_LIST:
             return {"tools": self._tools(caller)}
         if method == METHOD_TOOLS_CALL:
-            return self._tools_call(params)
+            return self._tools_call(params, caller)
         if method == METHOD_RESOURCES_LIST:
             return {"resources": self._resource_list()}
         if method == METHOD_RESOURCES_READ:
@@ -939,14 +986,19 @@ class McpServer:
         """Run a newline-delimited JSON-RPC stdio loop until EOF."""
         input_stream = stdin if stdin is not None else sys.stdin.buffer
         output_stream = stdout if stdout is not None else sys.stdout.buffer
-        for raw_line in input_stream:
-            if isinstance(raw_line, bytes):
-                text = raw_line.decode("utf-8", errors="replace")
-            else:
-                text = str(raw_line)
-            if not text.strip():
+        limit = 1024 * 1024
+        while raw_line := input_stream.readline(limit + 1):
+            if len(raw_line) > limit or (
+                isinstance(raw_line, str) and len(raw_line.encode("utf-8")) > limit
+            ):
+                newline: Any = b"\n" if isinstance(raw_line, bytes) else "\n"
+                while raw_line and not raw_line.endswith(newline):
+                    raw_line = input_stream.readline(limit + 1)
+                encoded = self._encode(error_response(None, INVALID_REQUEST, "Frame too large"))
+            elif not raw_line.strip():
                 continue
-            encoded = self.handle_raw_line(text)
+            else:
+                encoded = self.handle_raw_line(raw_line)
             if encoded is None:
                 continue
             output_stream.write((encoded + "\n").encode("utf-8"))

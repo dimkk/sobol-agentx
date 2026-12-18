@@ -6,7 +6,13 @@ import sys
 from pathlib import Path
 
 from examples.demo_editorial_assistant.server import build_app
-from sobol_agentx import InMemoryMcpClient, StdioMcpClient, result_structured, validate_document
+from sobol_agentx import (
+    InMemoryMcpClient,
+    McpServer,
+    StdioMcpClient,
+    result_structured,
+    validate_document,
+)
 from tests.scan_helpers import REPO_ROOT
 
 READER = {"subject": "reader-1", "roles": ["reader"]}
@@ -14,8 +20,9 @@ EDITOR = {"subject": "editor-1", "roles": ["editor"]}
 ADMIN = {"subject": "admin-1", "roles": ["admin"]}
 
 
-def _client(tmp_path: Path) -> InMemoryMcpClient:
-    return InMemoryMcpClient(build_app(tmp_path / "feedback.jsonl"))
+def _client(tmp_path: Path, identity=EDITOR) -> InMemoryMcpClient:
+    app = build_app(tmp_path / "feedback.jsonl")
+    return InMemoryMcpClient(McpServer(app, default_caller=app.policy.resolve_caller(identity)))
 
 
 def _assert_problem(result: dict, *, status: int, code: str) -> dict:
@@ -43,8 +50,10 @@ def _plan_args(**overrides: object) -> dict:
 
 
 def test_ac3_ac4_discovery_rbac_boundaries(tmp_path: Path) -> None:
-    client = _client(tmp_path)
-    reader_init = client.initialize(caller=READER)
+    client = _client(tmp_path, READER)
+    editor = _client(tmp_path, EDITOR)
+    admin = _client(tmp_path, ADMIN)
+    reader_init = client.initialize()
     instructions = reader_init["instructions"]
     assert len(instructions) <= 2048
     assert "catalog_search" in instructions
@@ -53,8 +62,10 @@ def test_ac3_ac4_discovery_rbac_boundaries(tmp_path: Path) -> None:
     assert "external_ad_bidding" in instructions
     assert "permission_denied:missing_permission:catalog:write" in instructions
 
-    reader_catalog = result_structured(client.call_tool("agentx_discover", {}, caller=READER))
-    statuses = {item["id"]: (item["status"], item["reason"]) for item in reader_catalog["scenarios"]}
+    reader_catalog = result_structured(client.call_tool("agentx_discover", {}))
+    statuses = {
+        item["id"]: (item["status"], item["reason"]) for item in reader_catalog["scenarios"]
+    }
     assert statuses["catalog_search"] == ("supported", None)
     assert statuses["draft_publish_update"] == (
         "gated",
@@ -70,24 +81,24 @@ def test_ac3_ac4_discovery_rbac_boundaries(tmp_path: Path) -> None:
     )
     assert reader_catalog["counts"] == {"supported": 1, "gated": 2, "unsupported": 1}
 
-    editor_catalog = result_structured(client.call_tool("agentx_discover", {}, caller=EDITOR))
+    editor_catalog = result_structured(editor.call_tool("agentx_discover", {}))
     editor_statuses = {item["id"]: item["status"] for item in editor_catalog["scenarios"]}
     assert editor_statuses["catalog_search"] == "supported"
     assert editor_statuses["draft_publish_update"] == "supported"
     assert editor_statuses["bulk_archive_delete"] == "gated"
     assert editor_statuses["external_ad_bidding"] == "unsupported"
 
-    admin_catalog = result_structured(client.call_tool("agentx_discover", {}, caller=ADMIN))
+    admin_catalog = result_structured(admin.call_tool("agentx_discover", {}))
     admin_statuses = {item["id"]: item["status"] for item in admin_catalog["scenarios"]}
     assert admin_statuses["bulk_archive_delete"] == "supported"
     assert admin_statuses["external_ad_bidding"] == "unsupported"
 
-    reader_tools = {tool["name"] for tool in client.list_tools(caller=READER)}
+    reader_tools = {tool["name"] for tool in client.list_tools()}
     assert "catalog_search" in reader_tools
     assert "plan_draft_publish_update" not in reader_tools
     assert "plan_bulk_archive_delete" not in reader_tools
     assert {"agentx_discover", "agentx_scenario_detail", "agentx_report_feedback"} <= reader_tools
-    editor_tools = {tool["name"] for tool in client.list_tools(caller=EDITOR)}
+    editor_tools = {tool["name"] for tool in editor.list_tools()}
     assert {
         "plan_draft_publish_update",
         "apply_draft_publish_update",
@@ -95,18 +106,18 @@ def test_ac3_ac4_discovery_rbac_boundaries(tmp_path: Path) -> None:
         "rollback_draft_publish_update",
     } <= editor_tools
     assert "plan_bulk_archive_delete" not in editor_tools
-    admin_tools = {tool["name"] for tool in client.list_tools(caller=ADMIN)}
+    admin_tools = {tool["name"] for tool in admin.list_tools()}
     assert "plan_bulk_archive_delete" in admin_tools
     assert "apply_bulk_archive_delete" in admin_tools
 
-    reader_search = client.call_tool("catalog_search", {"query": "guide"}, caller=READER)
+    reader_search = client.call_tool("catalog_search", {"query": "guide"})
     assert reader_search["isError"] is False
     data = result_structured(reader_search)["data"]
     assert data["coverage"] == "covered"
     assert data["total"] == 2
     assert all(article["status"] == "published" for article in data["articles"])
 
-    reader_plan = client.call_tool("plan_draft_publish_update", _plan_args(), caller=READER)
+    reader_plan = client.call_tool("plan_draft_publish_update", _plan_args())
     problem = _assert_problem(reader_plan, status=403, code="E_PERMISSION_DENIED")
     assert problem["retryable"] is False
     assert problem["recovery_hints"]
@@ -116,19 +127,18 @@ def test_ac3_ac4_discovery_rbac_boundaries(tmp_path: Path) -> None:
         ("rollback_draft_publish_update", {"plan_id": "plan_dummy_0001", "expected_revision": 2}),
         ("plan_bulk_archive_delete", {"from_status": "draft", "to_status": "archived"}),
     ):
-        denied = client.call_tool(tool, args, caller=READER)
+        denied = client.call_tool(tool, args)
         _assert_problem(denied, status=403, code="E_PERMISSION_DENIED")
 
-    editor_bulk = client.call_tool(
+    editor_bulk = editor.call_tool(
         "plan_bulk_archive_delete",
         {"from_status": "draft", "to_status": "archived"},
-        caller=EDITOR,
     )
     _assert_problem(editor_bulk, status=403, code="E_PERMISSION_DENIED")
 
-    prompts = client.list_prompts(caller=READER)
+    prompts = client.list_prompts()
     assert {prompt["name"] for prompt in prompts} == {"agentx_scenario_catalog_search"}
-    editor_prompts = client.list_prompts(caller=EDITOR)
+    editor_prompts = editor.list_prompts()
     assert {prompt["name"] for prompt in editor_prompts} == {
         "agentx_scenario_catalog_search",
         "agentx_scenario_draft_publish_update",
@@ -137,7 +147,7 @@ def test_ac3_ac4_discovery_rbac_boundaries(tmp_path: Path) -> None:
 
 def test_ac6_editor_plan_apply_verify_rollback(tmp_path: Path) -> None:
     client = _client(tmp_path)
-    plan_result = client.call_tool("plan_draft_publish_update", _plan_args(), caller=EDITOR)
+    plan_result = client.call_tool("plan_draft_publish_update", _plan_args())
     assert plan_result["isError"] is False
     plan_payload = result_structured(plan_result)
     plan_lifecycle = plan_payload["lifecycle"]
@@ -153,7 +163,7 @@ def test_ac6_editor_plan_apply_verify_rollback(tmp_path: Path) -> None:
     assert handle["idempotency_key"].startswith("idem_")
     assert plan_payload["phase"] == "plan"
 
-    applied_result = client.call_tool("apply_draft_publish_update", handle, caller=EDITOR)
+    applied_result = client.call_tool("apply_draft_publish_update", handle)
     assert applied_result["isError"] is False
     applied = result_structured(applied_result)
     assert validate_document(applied["lifecycle"], "lifecycle-result").errors == []
@@ -164,26 +174,24 @@ def test_ac6_editor_plan_apply_verify_rollback(tmp_path: Path) -> None:
     assert applied["data"]["title"] == "Release notes v2"
     assert applied["data"]["status"] == "published"
 
-    replay_result = client.call_tool("apply_draft_publish_update", handle, caller=EDITOR)
+    replay_result = client.call_tool("apply_draft_publish_update", handle)
     assert replay_result["isError"] is False
     replay = result_structured(replay_result)
     assert replay["idempotent_replay"] is True
     assert replay["lifecycle"]["phase"] == "apply"
     assert replay["lifecycle"]["status"] == "ok"
     assert replay["data"]["revision"] == 2
-    assert replay["lifecycle"]["budget"]["steps_used"] == applied["lifecycle"]["budget"]["steps_used"]
-
-    search = result_structured(
-        client.call_tool("catalog_search", {"query": "Release"}, caller=EDITOR)
+    assert (
+        replay["lifecycle"]["budget"]["steps_used"] == applied["lifecycle"]["budget"]["steps_used"]
     )
+
+    search = result_structured(client.call_tool("catalog_search", {"query": "Release"}))
     article = search["data"]["articles"][0]
     assert article["title"] == "Release notes v2"
     assert article["status"] == "published"
     assert article["revision"] == 2  # replay did not increment again
 
-    verify_result = client.call_tool(
-        "verify_draft_publish_update", {"plan_id": handle["plan_id"]}, caller=EDITOR
-    )
+    verify_result = client.call_tool("verify_draft_publish_update", {"plan_id": handle["plan_id"]})
     assert verify_result["isError"] is False
     verify = result_structured(verify_result)
     assert validate_document(verify["lifecycle"], "lifecycle-result").errors == []
@@ -196,13 +204,12 @@ def test_ac6_editor_plan_apply_verify_rollback(tmp_path: Path) -> None:
 
     wrong_key = dict(handle)
     wrong_key["idempotency_key"] = "idem_different_0001"
-    conflict = client.call_tool("apply_draft_publish_update", wrong_key, caller=EDITOR)
+    conflict = client.call_tool("apply_draft_publish_update", wrong_key)
     _assert_problem(conflict, status=409, code="E_IDEMPOTENCY_CONFLICT")
 
     rollback_result = client.call_tool(
         "rollback_draft_publish_update",
         {"plan_id": handle["plan_id"], "expected_revision": 2},
-        caller=EDITOR,
     )
     assert rollback_result["isError"] is False
     rollback = result_structured(rollback_result)
@@ -212,15 +219,15 @@ def test_ac6_editor_plan_apply_verify_rollback(tmp_path: Path) -> None:
     assert rollback["data"]["restored"]["title"] == "Release notes"
     assert rollback["data"]["restored"]["revision"] == 1
 
-    restored = result_structured(
-        client.call_tool("catalog_search", {"query": "Release"}, caller=EDITOR)
-    )["data"]["articles"][0]
+    restored = result_structured(client.call_tool("catalog_search", {"query": "Release"}))["data"][
+        "articles"
+    ][0]
     assert restored["title"] == "Release notes"
     assert restored["status"] == "draft"
     assert restored["revision"] == 1
 
     verify_after_rollback = client.call_tool(
-        "verify_draft_publish_update", {"plan_id": handle["plan_id"]}, caller=EDITOR
+        "verify_draft_publish_update", {"plan_id": handle["plan_id"]}
     )
     _assert_problem(verify_after_rollback, status=409, code="E_PLAN_NOT_APPLIED")
 
@@ -232,24 +239,22 @@ def test_ac6_conflicts_validation_and_errors(tmp_path: Path) -> None:
         title="Welcome v2",
         summary="Updated onboarding article.",
     )
-    plan_a = result_structured(client.call_tool("plan_draft_publish_update", base_args, caller=EDITOR))
+    plan_a = result_structured(client.call_tool("plan_draft_publish_update", base_args))
     handle_a = plan_a["lifecycle"]["plan_handle"]
     plan_b_args = dict(base_args, title="Welcome v3")
-    plan_b = result_structured(
-        client.call_tool("plan_draft_publish_update", plan_b_args, caller=EDITOR)
-    )
+    plan_b = result_structured(client.call_tool("plan_draft_publish_update", plan_b_args))
     handle_b = plan_b["lifecycle"]["plan_handle"]
-    apply_b = client.call_tool("apply_draft_publish_update", handle_b, caller=EDITOR)
+    apply_b = client.call_tool("apply_draft_publish_update", handle_b)
     assert apply_b["isError"] is False
     assert result_structured(apply_b)["data"]["revision"] == 2
 
-    stale = client.call_tool("apply_draft_publish_update", handle_a, caller=EDITOR)
+    stale = client.call_tool("apply_draft_publish_update", handle_a)
     stale_problem = _assert_problem(stale, status=409, code="E_REVISION_CONFLICT")
     assert stale_problem["recovery_hints"]
     assert stale_problem["retryable"] is False
-    current = result_structured(
-        client.call_tool("catalog_search", {"query": "Welcome"}, caller=EDITOR)
-    )["data"]["articles"][0]
+    current = result_structured(client.call_tool("catalog_search", {"query": "Welcome"}))["data"][
+        "articles"
+    ][0]
     assert current["title"] == "Welcome v3"
     assert current["revision"] == 2
 
@@ -257,30 +262,26 @@ def test_ac6_conflicts_validation_and_errors(tmp_path: Path) -> None:
         client.call_tool(
             "plan_draft_publish_update",
             dict(base_args, title="Welcome v4"),
-            caller=EDITOR,
         )
     )
     handle_c = plan_c["lifecycle"]["plan_handle"]
     bad_sha = dict(handle_c, document_sha256="0" * 64)
-    doc_conflict = client.call_tool("apply_draft_publish_update", bad_sha, caller=EDITOR)
+    doc_conflict = client.call_tool("apply_draft_publish_update", bad_sha)
     _assert_problem(doc_conflict, status=409, code="E_DOCUMENT_CONFLICT")
 
     missing_field = client.call_tool(
         "apply_draft_publish_update",
         {"plan_id": handle_c["plan_id"]},
-        caller=EDITOR,
     )
     validation = _assert_problem(missing_field, status=422, code="E_VALIDATION_FAILED")
     assert validation["errors"]
     assert any(item["code"] == "E_REQUIRED_FIELD" for item in validation["errors"])
 
-    plan_bad_status = client.call_tool(
-        "plan_draft_publish_update", _plan_args(status="deleted"), caller=EDITOR
-    )
+    plan_bad_status = client.call_tool("plan_draft_publish_update", _plan_args(status="deleted"))
     _assert_problem(plan_bad_status, status=422, code="E_VALIDATION_FAILED")
 
     plan_bad_field = client.call_tool(
-        "plan_draft_publish_update", {**_plan_args(), "extra_field": 1}, caller=EDITOR
+        "plan_draft_publish_update", {**_plan_args(), "extra_field": 1}
     )
     bad_field = _assert_problem(plan_bad_field, status=422, code="E_VALIDATION_FAILED")
     assert bad_field["errors"][0]["code"] == "E_ADDITIONAL_PROPERTY"
@@ -288,7 +289,6 @@ def test_ac6_conflicts_validation_and_errors(tmp_path: Path) -> None:
     unknown_article = client.call_tool(
         "plan_draft_publish_update",
         _plan_args(article_id="article_missing"),
-        caller=EDITOR,
     )
     _assert_problem(unknown_article, status=404, code="E_RESOURCE_NOT_FOUND")
 
@@ -300,33 +300,36 @@ def test_ac6_conflicts_validation_and_errors(tmp_path: Path) -> None:
             "document_sha256": "a" * 64,
             "idempotency_key": "idem_missing_0001",
         },
-        caller=EDITOR,
     )
     _assert_problem(unknown_plan, status=404, code="E_PLAN_NOT_FOUND")
 
-    raw_mutating = client.call_tool("draft_publish_update", _plan_args(), caller=EDITOR)
+    raw_mutating = client.call_tool("draft_publish_update", _plan_args())
     _assert_problem(raw_mutating, status=422, code="E_PLAN_REQUIRED")
 
 
 def test_ac6_admin_bulk_archive_lifecycle(tmp_path: Path) -> None:
-    client = _client(tmp_path)
+    client = _client(tmp_path, ADMIN)
     plan_payload = result_structured(
         client.call_tool(
             "plan_bulk_archive_delete",
             {"from_status": "draft", "to_status": "archived"},
-            caller=ADMIN,
         )
     )
     handle = plan_payload["lifecycle"]["plan_handle"]
     assert handle["expected_revision"] == 1
     assert validate_document(plan_payload["lifecycle"], "lifecycle-result").errors == []
 
-    not_applied = client.call_tool(
-        "verify_bulk_archive_delete", {"plan_id": handle["plan_id"]}, caller=ADMIN
-    )
+    not_applied = client.call_tool("verify_bulk_archive_delete", {"plan_id": handle["plan_id"]})
     _assert_problem(not_applied, status=409, code="E_PLAN_NOT_APPLIED")
 
-    applied = retry = client.call_tool("apply_bulk_archive_delete", handle, caller=ADMIN)
+    for extra in ({}, {"confirm_plan_id": "plan_different"}):
+        denied = client.call_tool("apply_bulk_archive_delete", handle | extra)
+        assert denied["isError"]
+        lifecycle = result_structured(denied)["lifecycle"]
+        assert lifecycle["status"] == "needs_confirmation"
+        assert not validate_document(lifecycle, "lifecycle-result").errors
+    handle["confirm_plan_id"] = handle["plan_id"]
+    applied = retry = client.call_tool("apply_bulk_archive_delete", handle)
     assert applied["isError"] is False
     payload = result_structured(applied)
     assert payload["data"]["count"] == 1
@@ -335,9 +338,7 @@ def test_ac6_admin_bulk_archive_lifecycle(tmp_path: Path) -> None:
     assert validate_document(payload["lifecycle"], "lifecycle-result").errors == []
 
     verify_payload = result_structured(
-        client.call_tool(
-            "verify_bulk_archive_delete", {"plan_id": handle["plan_id"]}, caller=ADMIN
-        )
+        client.call_tool("verify_bulk_archive_delete", {"plan_id": handle["plan_id"]})
     )
     report = verify_payload["lifecycle"]["verify_report"]
     assert verify_payload["lifecycle"]["status"] == "ok"
@@ -345,9 +346,7 @@ def test_ac6_admin_bulk_archive_lifecycle(tmp_path: Path) -> None:
     check_ids = {check["id"] for check in report["checks"]}
     assert check_ids == {"bulk.source_status_cleared", "bulk.destination_present"}
 
-    archived = result_structured(
-        client.call_tool("catalog_search", {"status": "archived"}, caller=ADMIN)
-    )["data"]
+    archived = result_structured(client.call_tool("catalog_search", {"status": "archived"}))["data"]
     assert archived["total"] == 1
     assert archived["articles"][0]["id"] == "article_release_notes"
 
@@ -355,15 +354,12 @@ def test_ac6_admin_bulk_archive_lifecycle(tmp_path: Path) -> None:
         client.call_tool(
             "rollback_bulk_archive_delete",
             {"plan_id": handle["plan_id"], "expected_revision": 2},
-            caller=ADMIN,
         )
     )
     assert rollback["lifecycle"]["status"] == "ok"
     assert rollback["data"]["restoredCount"] == 3
     assert rollback["data"]["globalRevision"] == 1
-    drafts = result_structured(
-        client.call_tool("catalog_search", {"status": "draft"}, caller=ADMIN)
-    )["data"]
+    drafts = result_structured(client.call_tool("catalog_search", {"status": "draft"}))["data"]
     assert drafts["total"] == 1
     assert drafts["articles"][0]["id"] == "article_release_notes"
     assert drafts["articles"][0]["status"] == "draft"
@@ -372,7 +368,6 @@ def test_ac6_admin_bulk_archive_lifecycle(tmp_path: Path) -> None:
     invalid_transition = client.call_tool(
         "plan_bulk_archive_delete",
         {"from_status": "draft", "to_status": "draft"},
-        caller=ADMIN,
     )
     _assert_problem(invalid_transition, status=422, code="E_DOMAIN_REJECTED")
 
@@ -385,7 +380,7 @@ def test_ac3_ac6_ac7_editorial_stdio_subprocess(
     env["AGENTX_FEEDBACK_PATH"] = str(feedback_path)
     command = [sys.executable, "-m", "examples.demo_editorial_assistant.server"]
     with StdioMcpClient(command, cwd=REPO_ROOT, env=env) as client:
-        init = client.initialize(caller=READER)
+        init = client.initialize()
         assert init["serverInfo"] == {"name": "editorial-assistant", "version": "0.1.0"}
         assert "permission_denied:missing_permission:catalog:write" in init["instructions"]
         client.notify_initialized()
@@ -396,6 +391,19 @@ def test_ac3_ac6_ac7_editorial_stdio_subprocess(
         reader_denied = client.call_tool("plan_draft_publish_update", _plan_args(), caller=READER)
         _assert_problem(reader_denied, status=403, code="E_PERMISSION_DENIED")
 
+        spoof = client.call_tool("plan_draft_publish_update", _plan_args(), caller=ADMIN)
+        _assert_problem(spoof, status=403, code="E_PERMISSION_DENIED")
+
+    editor_command = [
+        sys.executable,
+        "-c",
+        "from examples.demo_editorial_assistant.server import build_app; "
+        "from sobol_agentx import McpServer, CallerContext; "
+        "import os; from pathlib import Path; "
+        "app = build_app(Path(os.environ['AGENTX_FEEDBACK_PATH'])); "
+        "McpServer(app, default_caller=CallerContext(roles=frozenset({'editor'}))).serve_stdio()",
+    ]
+    with StdioMcpClient(editor_command, cwd=REPO_ROOT, env=env) as client:
         plan = result_structured(
             client.call_tool("plan_draft_publish_update", _plan_args(), caller=EDITOR)
         )

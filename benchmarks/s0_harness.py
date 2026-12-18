@@ -14,6 +14,8 @@ if __package__ in (None, ""):
 from playground.discovery import ROOT, SANDBOX, Probe, factories
 from playground.runner import check_fields
 
+from benchmarks._shadowpacer_protocol import build_app as protocol_app
+
 # prompt, facts, expected evidence, optional corrected input supplied to both arms
 TASKS = [
     (
@@ -323,6 +325,7 @@ def benchmark(mode="deterministic"):
             "Live disabled. Configure S0_ALLOW_PAID, HTTPS endpoint, key and all three models."
         )
     products = factories()
+    products["shadowpacer"] = protocol_app
     rows = []
     for grade in ("LOW", "MID", "HIGH") if inference else (None,):
         for product, prompt, facts, expected, correction in TASKS:

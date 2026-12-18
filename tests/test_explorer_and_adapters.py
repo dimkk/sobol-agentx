@@ -115,7 +115,7 @@ def test_trace_and_stand():
     assert run(stand, "resume_or_hand_off_seat", example=1)["passed"]
     data = run(stand, "inspect_evidence_and_gate")["result"]["data"]
     assert data["role"] == "observer" and data["status"] == "BLOCKED" and not data["admitted"]
-    quota = run(registry["shadowpacer"](), "quota_window_story")["result"]["data"]
+    quota = run(registry["shadowpacer"](), "inspect_quota_and_collector_health")["result"]["data"]
     assert quota["remaining"] is None and quota["pacing_owner"] == "Pacer"
 
 
