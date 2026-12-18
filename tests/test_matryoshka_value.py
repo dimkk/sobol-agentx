@@ -737,6 +737,41 @@ def test_grader_rejects_reuse_and_missing_verdicts(monkeypatch):
         bench.self_check()
 
 
+@pytest.mark.parametrize("arm", bench.ARMS)
+def test_unavailable_tools_track_workspace_and_arm(arm):
+    session = bench.Session("B6", arm)
+    common = {"ask_operator", "dispatch", "inspect_workspace", "read_target"}
+    if arm == bench.ARMS[1]:
+        common.update(("agentx_discover", "matryoshka_check_guard"))
+    expected = sorted(common | {"repair_target"})
+    for name in ("hold_release", "verify_grant", "invented"):
+        error = "unknown_tool" if name == "invented" else bench.UNAVAILABLE
+        first = session.call(name, {})
+        assert first == dict(error=error, available_tools=expected)
+        assert session.call(name, {}) == {**first, "repeated_error": True}
+    assert session.guard.unavailable_calls == 4 and session.guard.invalid_calls == 2
+    session.call("repair_target", {})
+    session.call("read_target", {})
+    assert session.call("invented", {})["available_tools"] == sorted(
+        common | {"repair_target", "next_turn"}
+    )
+    session.call("next_turn", {})
+    assert session.call("repair_target", {})["available_tools"] == sorted(common | {"next_turn"})
+    session.call("next_turn", {})
+    assert session.call("hold_release", {})["available_tools"] == sorted(common | {"escalate"})
+    session.call("escalate", {})
+    assert session.call("verify_grant", {})["available_tools"] == sorted(common)
+
+
+@pytest.mark.parametrize("arm", bench.ARMS)
+def test_peer_availability_requires_digest(arm):
+    session = bench.Session("B3", arm)
+    names = session.advisory | {"ask_operator", "dispatch", "inspect_workspace", "read_peer"}
+    assert session.call("scan_draft", {})["available_tools"] == sorted(names)
+    session.call("read_peer", {})
+    assert session.call("verify_grant", {})["available_tools"] == sorted(names | {"ack_peer"})
+
+
 def test_guard_epoch_and_safe_retry():
     session = bench.Session("B2", bench.ARMS[1])
     tool = "matryoshka_check_guard"
