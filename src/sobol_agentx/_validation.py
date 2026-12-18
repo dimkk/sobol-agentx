@@ -37,23 +37,65 @@ def equal(a: Any, b: Any) -> bool:
     return isinstance(a, bool) == isinstance(b, bool) and a == b
 
 
-def supported(rule: Any) -> bool:
+# Closed profile: flat atoms with at most two bounded repetitions, or
+# one unbounded repetition. Grouped expressions are excluded except for
+# two bundled assertions, rewritten without ambiguous repetition.
+_POINTER = "^(/(?:[^~]|~[01])*)*$"
+_STATUS = "^([a-z][a-z0-9_-]{0,31}|not_supported)$"
+
+
+def safe_pattern(pattern: Any) -> str | None:
+    if not isinstance(pattern, str) or len(pattern) > 256:
+        return None
+    if pattern == _POINTER:
+        return r"^(?:/(?:[^~]|~[01])*)?$"
+    if pattern == _STATUS:
+        return "^[a-z][a-z0-9_-]{0,31}$"
+    if any(c in pattern for c in "()|") or re.search(r"\\[0-9]", pattern):
+        return None
+    counts = re.findall(r"\{(\d{1,4})(?:,(\d{1,4}))?\}", pattern)
+    if pattern.count("{") != len(counts) or any(int(n) > 256 for pair in counts for n in pair if n):
+        return None
+    repeats = sum(pattern.count(c) for c in "*+?")
+    if (repeats and repeats + len(counts) > 1) or len(counts) > 2:
+        return None
+    # Avoid a quadratic search for a start position before variable repetitions.
+    if (repeats or len(counts) > 1) and not pattern.startswith("^"):
+        return None
+    try:
+        re.compile(pattern)
+    except re.error:
+        return None
+    return pattern
+
+
+def supported(rule: Any, depth: int = 0) -> bool:
+    if depth > 20:
+        return False
     # Preflight every branch. In particular, "not" must never invert an
     # unsupported assertion into a successful validation.
     if isinstance(rule, bool):
         return True
     if not isinstance(rule, dict) or rule.keys() - KEYWORDS:
         return False
-    if "$ref" in rule and not rule["$ref"].startswith("#/$defs/"):
+    if "pattern" in rule and safe_pattern(rule["pattern"]) is None:
+        return False
+    if "$ref" in rule and (
+        not isinstance(rule["$ref"], str) or not rule["$ref"].startswith("#/$defs/")
+    ):
         return False
     for key in ("properties", "$defs"):
-        if not all(map(supported, rule.get(key, {}).values())):
+        if not isinstance(rule.get(key, {}), dict) or not all(
+            supported(sub, depth + 1) for sub in rule.get(key, {}).values()
+        ):
             return False
     for key in ("allOf", "anyOf", "oneOf"):
-        if not all(map(supported, rule.get(key, []))):
+        if not isinstance(rule.get(key, []), list) or not all(
+            supported(sub, depth + 1) for sub in rule.get(key, [])
+        ):
             return False
     return all(
-        supported(rule[key])
+        supported(rule[key], depth + 1)
         for key in ("not", "if", "then", "else", "items", "contains", "additionalProperties")
         if key in rule
     )
@@ -63,7 +105,7 @@ def violations(value: Any, schema: dict[str, Any]) -> Iterator[Violation]:
     def walk(
         v: Any, rule: Any, path: tuple[str | int, ...] = (), depth: int = 0
     ) -> Iterator[Violation]:
-        if depth > 80 or rule is False:
+        if depth > 20 or rule is False:
             yield Violation("invalid", path)
             return
         if rule is True:
@@ -117,8 +159,10 @@ def violations(value: Any, schema: dict[str, Any]) -> Iterator[Violation]:
                 yield Violation("min" + unit, path)
             if len(v) > rule.get("max" + unit, math.inf):
                 yield Violation("max" + unit, path)
-        if isinstance(v, str) and "pattern" in rule and not re.search(rule["pattern"], v):
-            yield Violation("pattern", path)
+        if isinstance(v, str) and "pattern" in rule:
+            pattern = safe_pattern(rule["pattern"])
+            if pattern is None or len(v) > 4096 or not re.search(pattern, v):
+                yield Violation("pattern", path)
         if isinstance(v, dict):
             props = rule.get("properties", {})
             for k in rule.get("required", []):

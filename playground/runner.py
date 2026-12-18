@@ -2,6 +2,8 @@
 
 import re
 
+from sobol_agentx import InMemoryMcpClient, McpServer
+
 from .discovery import SANDBOX, TOOL_REPORT_FEEDBACK, Probe, discover
 
 
@@ -91,7 +93,7 @@ def run(target, scenario, view="agentx", example=0, counter=False, arguments=Non
                 context.permissions <= base.permissions
                 and context.feature_flags <= base.feature_flags
             ):
-                probe.caller = context
+                probe.client = InMemoryMcpClient(McpServer(probe.app, default_caller=context))
         if view == "agentx" and tool == "graphql_execute" and "graphql_validate" in names:
             if "graphql_search" in names:
                 field = re.search(r"\{\s*(\w+)", str(args.get("document", "")))

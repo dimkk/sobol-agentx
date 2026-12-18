@@ -181,7 +181,6 @@ def test_ac1_clean_wheel_install_and_demo_smoke(tmp_path: Path) -> None:
     editorial_env = dict(env)
     editorial_env["AGENTX_FEEDBACK_PATH"] = str(editorial_feedback)
     reader = {"subject": "clean-reader", "roles": ["reader"]}
-    editor = {"subject": "clean-editor", "roles": ["editor"]}
     with StdioMcpClient(
         [str(venv_python), "-m", "examples.demo_editorial_assistant.server"],
         cwd=REPO_ROOT,
@@ -203,6 +202,15 @@ def test_ac1_clean_wheel_install_and_demo_smoke(tmp_path: Path) -> None:
         )
         assert denied["isError"] is True
         assert result_structured(denied)["status"] == 403
+    with StdioMcpClient(
+        [
+            str(venv_python),
+            "-c",
+            "from examples.demo_editorial_assistant.app import build_app; build_app().serve_stdio()",
+        ],
+        cwd=REPO_ROOT,
+        env=editorial_env,
+    ) as client:
         plan = result_structured(
             client.call_tool(
                 "plan_draft_publish_update",
@@ -212,14 +220,11 @@ def test_ac1_clean_wheel_install_and_demo_smoke(tmp_path: Path) -> None:
                     "summary": "Updated notes for the catalog release.",
                     "status": "published",
                 },
-                caller=editor,
             )
         )
         assert plan["lifecycle"]["status"] == "plan" or plan["lifecycle"]["status"] == "ok"
         handle = plan["lifecycle"]["plan_handle"]
-        applied = result_structured(
-            client.call_tool("apply_draft_publish_update", handle, caller=editor)
-        )
+        applied = result_structured(client.call_tool("apply_draft_publish_update", handle))
         assert applied["data"]["revision"] == 2
         assert client.stray_stdout_lines == []
 

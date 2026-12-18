@@ -6,9 +6,12 @@ from pathlib import Path
 from playground.discovery import SANDBOX, factories
 from playground.runner import run
 
+from benchmarks._shadowpacer_protocol import build_app as protocol_app
+
 
 def smoke():
     products = factories()
+    products["shadowpacer"] = lambda: protocol_app(native=True)
     cases = {
         "matryoshka": ["inspect_evidence_story", "assign_role_story"],
         "shadowpacer": ["quota_window_story", "inspect_route_story", "cost_evidence_story"],

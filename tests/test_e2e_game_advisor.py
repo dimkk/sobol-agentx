@@ -17,6 +17,7 @@ from examples.demo_game_advisor.server import (
 from sobol_agentx import (
     InMemoryMcpClient,
     McpClientError,
+    McpServer,
     StdioMcpClient,
     result_structured,
     validate_document,
@@ -141,13 +142,15 @@ def test_ac3_ac4_discovery_resources_prompts(tmp_path: Path) -> None:
 def test_ac4_dynamic_feature_flag_and_boundaries(tmp_path: Path) -> None:
     client = _client(tmp_path)
     flagged = {"subject": "tool-client", "roles": ["reader"], "feature_flags": ["live_economy_feed"]}
-    catalog = result_structured(client.call_tool("agentx_discover", {}, caller=flagged))
+    app = client.server.app
+    trusted = InMemoryMcpClient(McpServer(app, default_caller=app.policy.resolve_caller(flagged)))
+    catalog = result_structured(trusted.call_tool("agentx_discover", {}))
     statuses = {item["id"]: item["status"] for item in catalog["scenarios"]}
     assert statuses["league_economy_prices"] == "supported"
     assert statuses["auto_trade_execution"] == "unsupported"
-    flagged_tools = {tool["name"] for tool in client.list_tools(caller=flagged)}
+    flagged_tools = {tool["name"] for tool in trusted.list_tools()}
     assert "economy_snapshot" in flagged_tools
-    snapshot = client.call_tool("economy_snapshot", {"itemId": "item_ember_ring"}, caller=flagged)
+    snapshot = trusted.call_tool("economy_snapshot", {"itemId": "item_ember_ring"})
     assert snapshot["isError"] is False
     data = result_structured(snapshot)["data"]["data"]["economySnapshot"]
     assert data["source"] == "bundled-demo-snapshot"
@@ -313,8 +316,9 @@ def test_ac7_feedback_jsonl_redaction_dedup_and_rate_limit(tmp_path: Path) -> No
             "scenario_id": "item_lookup",
             "tool_name": "graphql_execute",
             "input_excerpt": excerpt,
+            "correlation_id": "corr_feedback_e2e",
         },
-        caller={"subject": "model-1", "roles": ["reader"], "correlation_id": "corr_feedback_e2e"},
+
     )
     assert result["isError"] is False
     receipt = result_structured(result)
