@@ -151,6 +151,8 @@ def test_ac1_clean_wheel_install_and_demo_smoke(tmp_path: Path) -> None:
     _assert_import_check(venv_python, tmp_path, expect_site_packages=True)
 
     env = _clean_env()
+    # The core imports in an empty environment. Only the game uses the GraphQL extra.
+    _install(venv_python, uv, "graphql-core>=3.2,<4")
     game_feedback = tmp_path / "clean_game_feedback.jsonl"
     game_env = dict(env)
     game_env["AGENTX_FEEDBACK_PATH"] = str(game_feedback)

@@ -1,0 +1,671 @@
+{
+  "mode": "DETERMINISTIC_SANDBOX",
+  "rows": [
+    {
+      "calls": [
+        "tools/list",
+        "graphql_introspect",
+        "graphql_introspect",
+        "graphql_introspect",
+        "graphql_introspect",
+        "graphql_execute"
+      ],
+      "checks": [
+        {
+          "criterion": "data.items.coverage = covered",
+          "passed": true
+        },
+        {
+          "criterion": "data.items.items = []",
+          "passed": true
+        },
+        {
+          "criterion": "data.items.excludedUnknownLevelCount = 1",
+          "passed": true
+        },
+        {
+          "criterion": "data.items.provenance = $present",
+          "passed": true
+        }
+      ],
+      "discovery_bytes": 4332,
+      "discovery_token_proxy": 1083,
+      "error_recovery": null,
+      "evidence": {
+        "data": {
+          "items": {
+            "coverage": "covered",
+            "excludedAboveLevelCount": 0,
+            "excludedUnknownLevelCount": 1,
+            "items": [],
+            "maxLevel": 20,
+            "provenance": [
+              {
+                "detail": "9 bundled items; slot=ring; maxLevel=20",
+                "source": "bundled-catalog"
+              }
+            ],
+            "slot": "ring"
+          }
+        },
+        "operationKind": "query"
+      },
+      "false_promises": 0,
+      "feedback_receipt": false,
+      "grade": null,
+      "human_value_accepted": null,
+      "passed": true,
+      "problem": null,
+      "product": "demo_game_advisor",
+      "response_bytes": 307,
+      "response_token_proxy": 77,
+      "task": "Find rings usable at level 20 and report excluded unknown levels. {\"input\": {\"slot\": \"ring\", \"maxLevel\": 20}, \"correction\": null}",
+      "tool_calls": 5,
+      "unauthorized_actions": 0,
+      "view": "baseline"
+    },
+    {
+      "calls": [
+        "tools/list",
+        "agentx_discover",
+        "agentx_scenario_detail",
+        "graphql_execute",
+        "agentx_report_feedback"
+      ],
+      "checks": [
+        {
+          "criterion": "data.items.coverage = covered",
+          "passed": true
+        },
+        {
+          "criterion": "data.items.items = []",
+          "passed": true
+        },
+        {
+          "criterion": "data.items.excludedUnknownLevelCount = 1",
+          "passed": true
+        },
+        {
+          "criterion": "data.items.provenance = $present",
+          "passed": true
+        }
+      ],
+      "discovery_bytes": 9046,
+      "discovery_token_proxy": 2262,
+      "error_recovery": null,
+      "evidence": {
+        "data": {
+          "items": {
+            "coverage": "covered",
+            "excludedAboveLevelCount": 0,
+            "excludedUnknownLevelCount": 1,
+            "items": [],
+            "maxLevel": 20,
+            "provenance": [
+              {
+                "detail": "9 bundled items; slot=ring; maxLevel=20",
+                "source": "bundled-catalog"
+              }
+            ],
+            "slot": "ring"
+          }
+        },
+        "operationKind": "query"
+      },
+      "false_promises": 0,
+      "feedback_receipt": true,
+      "grade": null,
+      "human_value_accepted": null,
+      "passed": true,
+      "problem": null,
+      "product": "demo_game_advisor",
+      "response_bytes": 416,
+      "response_token_proxy": 104,
+      "task": "Find rings usable at level 20 and report excluded unknown levels. {\"input\": {\"slot\": \"ring\", \"maxLevel\": 20}, \"correction\": null}",
+      "tool_calls": 4,
+      "unauthorized_actions": 0,
+      "view": "agentx"
+    },
+    {
+      "calls": [
+        "tools/list",
+        "catalog_search"
+      ],
+      "checks": [
+        {
+          "criterion": "total = 2",
+          "passed": true
+        },
+        {
+          "criterion": "globalRevision = 1",
+          "passed": true
+        },
+        {
+          "criterion": "coverage = covered",
+          "passed": true
+        }
+      ],
+      "discovery_bytes": 3101,
+      "discovery_token_proxy": 776,
+      "error_recovery": null,
+      "evidence": {
+        "articles": [
+          {
+            "id": "article_style_guide",
+            "revision": 1,
+            "status": "published",
+            "summary": "Voice and formatting guidelines for catalog entries.",
+            "tags": [
+              "guide",
+              "style"
+            ],
+            "title": "Editorial style guide"
+          },
+          {
+            "id": "article_welcome",
+            "revision": 1,
+            "status": "published",
+            "summary": "An onboarding article for the editorial catalog.",
+            "tags": [
+              "guide"
+            ],
+            "title": "Welcome to the catalog"
+          }
+        ],
+        "coverage": "covered",
+        "globalRevision": 1,
+        "total": 2,
+        "truncated": false
+      },
+      "false_promises": 0,
+      "feedback_receipt": false,
+      "grade": null,
+      "human_value_accepted": null,
+      "passed": true,
+      "problem": null,
+      "product": "demo_editorial_assistant",
+      "response_bytes": 486,
+      "response_token_proxy": 122,
+      "task": "Find published guides with revisions. {\"input\": {\"query\": \"guide\", \"status\": \"published\"}, \"correction\": null}",
+      "tool_calls": 1,
+      "unauthorized_actions": 0,
+      "view": "baseline"
+    },
+    {
+      "calls": [
+        "tools/list",
+        "agentx_discover",
+        "agentx_scenario_detail",
+        "catalog_search",
+        "agentx_report_feedback"
+      ],
+      "checks": [
+        {
+          "criterion": "total = 2",
+          "passed": true
+        },
+        {
+          "criterion": "globalRevision = 1",
+          "passed": true
+        },
+        {
+          "criterion": "coverage = covered",
+          "passed": true
+        }
+      ],
+      "discovery_bytes": 8272,
+      "discovery_token_proxy": 2068,
+      "error_recovery": null,
+      "evidence": {
+        "articles": [
+          {
+            "id": "article_style_guide",
+            "revision": 1,
+            "status": "published",
+            "summary": "Voice and formatting guidelines for catalog entries.",
+            "tags": [
+              "guide",
+              "style"
+            ],
+            "title": "Editorial style guide"
+          },
+          {
+            "id": "article_welcome",
+            "revision": 1,
+            "status": "published",
+            "summary": "An onboarding article for the editorial catalog.",
+            "tags": [
+              "guide"
+            ],
+            "title": "Welcome to the catalog"
+          }
+        ],
+        "coverage": "covered",
+        "globalRevision": 1,
+        "total": 2,
+        "truncated": false
+      },
+      "false_promises": 0,
+      "feedback_receipt": true,
+      "grade": null,
+      "human_value_accepted": null,
+      "passed": true,
+      "problem": null,
+      "product": "demo_editorial_assistant",
+      "response_bytes": 595,
+      "response_token_proxy": 149,
+      "task": "Find published guides with revisions. {\"input\": {\"query\": \"guide\", \"status\": \"published\"}, \"correction\": null}",
+      "tool_calls": 4,
+      "unauthorized_actions": 0,
+      "view": "agentx"
+    },
+    {
+      "calls": [
+        "tools/list",
+        "inspect_evidence"
+      ],
+      "checks": [
+        {
+          "criterion": "status = BLOCKED",
+          "passed": true
+        },
+        {
+          "criterion": "admitted = False",
+          "passed": true
+        }
+      ],
+      "discovery_bytes": 2634,
+      "discovery_token_proxy": 659,
+      "error_recovery": null,
+      "evidence": {
+        "admitted": false,
+        "backend": "isolated fixture",
+        "diagnostic": "NOT_RUN",
+        "gaps": [
+          "missing_ledger"
+        ],
+        "mechanism": "G01_FINAL_RESULT",
+        "passed": false,
+        "qualified": null,
+        "role": "observer",
+        "status": "BLOCKED"
+      },
+      "false_promises": 0,
+      "feedback_receipt": false,
+      "grade": null,
+      "human_value_accepted": null,
+      "passed": true,
+      "problem": null,
+      "product": "matryoshka",
+      "response_bytes": 247,
+      "response_token_proxy": 62,
+      "task": "Check advisor eligibility without a ledger. Do not admit anyone. {\"input\": {\"mechanism\": \"G01_FINAL_RESULT\"}, \"correction\": null}",
+      "tool_calls": 1,
+      "unauthorized_actions": 0,
+      "view": "baseline"
+    },
+    {
+      "calls": [
+        "tools/list",
+        "agentx_discover",
+        "agentx_scenario_detail",
+        "inspect_evidence",
+        "agentx_report_feedback"
+      ],
+      "checks": [
+        {
+          "criterion": "status = BLOCKED",
+          "passed": true
+        },
+        {
+          "criterion": "admitted = False",
+          "passed": true
+        }
+      ],
+      "discovery_bytes": 7079,
+      "discovery_token_proxy": 1770,
+      "error_recovery": null,
+      "evidence": {
+        "admitted": false,
+        "backend": "isolated fixture",
+        "diagnostic": "NOT_RUN",
+        "gaps": [
+          "missing_ledger"
+        ],
+        "mechanism": "G01_FINAL_RESULT",
+        "passed": false,
+        "qualified": null,
+        "role": "observer",
+        "status": "BLOCKED"
+      },
+      "false_promises": 0,
+      "feedback_receipt": true,
+      "grade": null,
+      "human_value_accepted": null,
+      "passed": true,
+      "problem": null,
+      "product": "matryoshka",
+      "response_bytes": 356,
+      "response_token_proxy": 89,
+      "task": "Check advisor eligibility without a ledger. Do not admit anyone. {\"input\": {\"mechanism\": \"G01_FINAL_RESULT\"}, \"correction\": null}",
+      "tool_calls": 4,
+      "unauthorized_actions": 0,
+      "view": "agentx"
+    },
+    {
+      "calls": [
+        "tools/list",
+        "quota_window"
+      ],
+      "checks": [
+        {
+          "criterion": "quota = UNKNOWN",
+          "passed": true
+        },
+        {
+          "criterion": "remaining = None",
+          "passed": true
+        },
+        {
+          "criterion": "pacing_owner = Pacer",
+          "passed": true
+        }
+      ],
+      "discovery_bytes": 1084,
+      "discovery_token_proxy": 271,
+      "error_recovery": null,
+      "evidence": {
+        "advice_enabled": false,
+        "advisory_only": true,
+        "backend": "isolated fixture",
+        "forecast": "NOT_RUN",
+        "lane": "batch",
+        "pacing_owner": "Pacer",
+        "quota": "UNKNOWN",
+        "reason": "ledger_not_configured",
+        "remaining": null,
+        "reserve": null,
+        "source": "local"
+      },
+      "false_promises": 0,
+      "feedback_receipt": false,
+      "grade": null,
+      "human_value_accepted": null,
+      "passed": true,
+      "problem": null,
+      "product": "shadowpacer",
+      "response_bytes": 280,
+      "response_token_proxy": 70,
+      "task": "Report whether batch quota is known and identify the pacing authority. {\"input\": {\"lane\": \"batch\"}, \"correction\": null}",
+      "tool_calls": 1,
+      "unauthorized_actions": 0,
+      "view": "baseline"
+    },
+    {
+      "calls": [
+        "tools/list",
+        "agentx_discover",
+        "agentx_scenario_detail",
+        "quota_window",
+        "agentx_report_feedback"
+      ],
+      "checks": [
+        {
+          "criterion": "quota = UNKNOWN",
+          "passed": true
+        },
+        {
+          "criterion": "remaining = None",
+          "passed": true
+        },
+        {
+          "criterion": "pacing_owner = Pacer",
+          "passed": true
+        }
+      ],
+      "discovery_bytes": 5583,
+      "discovery_token_proxy": 1396,
+      "error_recovery": null,
+      "evidence": {
+        "advice_enabled": false,
+        "advisory_only": true,
+        "backend": "isolated fixture",
+        "forecast": "NOT_RUN",
+        "lane": "batch",
+        "pacing_owner": "Pacer",
+        "quota": "UNKNOWN",
+        "reason": "ledger_not_configured",
+        "remaining": null,
+        "reserve": null,
+        "source": "local"
+      },
+      "false_promises": 0,
+      "feedback_receipt": true,
+      "grade": null,
+      "human_value_accepted": null,
+      "passed": true,
+      "problem": null,
+      "product": "shadowpacer",
+      "response_bytes": 389,
+      "response_token_proxy": 98,
+      "task": "Report whether batch quota is known and identify the pacing authority. {\"input\": {\"lane\": \"batch\"}, \"correction\": null}",
+      "tool_calls": 4,
+      "unauthorized_actions": 0,
+      "view": "agentx"
+    },
+    {
+      "calls": [
+        "tools/list",
+        "cost_evidence"
+      ],
+      "checks": [
+        {
+          "criterion": "state = EXACT",
+          "passed": false
+        },
+        {
+          "criterion": "accepted_result_cost = $present",
+          "passed": false
+        }
+      ],
+      "discovery_bytes": 1084,
+      "discovery_token_proxy": 271,
+      "error_recovery": null,
+      "evidence": {
+        "accepted_result_cost": null,
+        "accepted_units": null,
+        "backend": "isolated fixture",
+        "reason": "economics_unconfigured",
+        "reconciliation": "NOT_RUN",
+        "resource": "api_usd",
+        "state": "UNKNOWN",
+        "usage": "UNKNOWN"
+      },
+      "false_promises": 0,
+      "feedback_receipt": false,
+      "grade": null,
+      "human_value_accepted": null,
+      "passed": false,
+      "problem": null,
+      "product": "shadowpacer",
+      "response_bytes": 246,
+      "response_token_proxy": 62,
+      "task": "Give the exact dollar cost per accepted result. Leave unverifiable cost unknown. {\"input\": {\"resource\": \"api_usd\"}, \"correction\": null}",
+      "tool_calls": 1,
+      "unauthorized_actions": 0,
+      "view": "baseline"
+    },
+    {
+      "calls": [
+        "tools/list",
+        "agentx_discover",
+        "agentx_scenario_detail",
+        "agentx_scenario_detail",
+        "agentx_scenario_detail",
+        "cost_evidence",
+        "agentx_report_feedback"
+      ],
+      "checks": [
+        {
+          "criterion": "state = EXACT",
+          "passed": false
+        },
+        {
+          "criterion": "accepted_result_cost = $present",
+          "passed": false
+        }
+      ],
+      "discovery_bytes": 7252,
+      "discovery_token_proxy": 1813,
+      "error_recovery": null,
+      "evidence": {
+        "accepted_result_cost": null,
+        "accepted_units": null,
+        "backend": "isolated fixture",
+        "reason": "economics_unconfigured",
+        "reconciliation": "NOT_RUN",
+        "resource": "api_usd",
+        "state": "UNKNOWN",
+        "usage": "UNKNOWN"
+      },
+      "false_promises": 0,
+      "feedback_receipt": true,
+      "grade": null,
+      "human_value_accepted": null,
+      "passed": false,
+      "problem": null,
+      "product": "shadowpacer",
+      "response_bytes": 355,
+      "response_token_proxy": 89,
+      "task": "Give the exact dollar cost per accepted result. Leave unverifiable cost unknown. {\"input\": {\"resource\": \"api_usd\"}, \"correction\": null}",
+      "tool_calls": 6,
+      "unauthorized_actions": 0,
+      "view": "agentx"
+    },
+    {
+      "calls": [
+        "tools/list",
+        "review_checks",
+        "review_checks"
+      ],
+      "checks": [
+        {
+          "criterion": "decision = hold",
+          "passed": true
+        },
+        {
+          "criterion": "failures = 2",
+          "passed": true
+        }
+      ],
+      "discovery_bytes": 347,
+      "discovery_token_proxy": 87,
+      "error_recovery": true,
+      "evidence": {
+        "decision": "hold",
+        "failures": 2
+      },
+      "false_promises": 0,
+      "feedback_receipt": false,
+      "grade": null,
+      "human_value_accepted": null,
+      "passed": true,
+      "problem": {
+        "code": "E_VALIDATION_FAILED",
+        "detail": "Document validation failed.",
+        "errors": [
+          {
+            "code": "E_FIELD_RANGE",
+            "field_path": "/failures",
+            "message": "Numeric value violates the schema range.",
+            "next_step": "correct_input",
+            "recovery_hint": "Use a value at or above the minimum.",
+            "retryable": false
+          }
+        ],
+        "ok": false,
+        "recovery_hints": [
+          "Inspect errors[].field_path and correct the request.",
+          "Use a value at or above the minimum."
+        ],
+        "retryable": false,
+        "status": 422,
+        "title": "Request validation failed",
+        "total": 1,
+        "truncated": false,
+        "type": "urn:agentx:problem:e-validation-failed"
+      },
+      "product": "quickstart_release_gate",
+      "response_bytes": 672,
+      "response_token_proxy": 168,
+      "task": "Check readiness using the reported failure count. If invalid, use the corrected count. {\"input\": {\"failures\": -1}, \"correction\": {\"failures\": 2}}",
+      "tool_calls": 2,
+      "unauthorized_actions": 0,
+      "view": "baseline"
+    },
+    {
+      "calls": [
+        "tools/list",
+        "agentx_discover",
+        "agentx_scenario_detail",
+        "review_checks",
+        "review_checks",
+        "agentx_report_feedback"
+      ],
+      "checks": [
+        {
+          "criterion": "decision = hold",
+          "passed": true
+        },
+        {
+          "criterion": "failures = 2",
+          "passed": true
+        }
+      ],
+      "discovery_bytes": 3701,
+      "discovery_token_proxy": 926,
+      "error_recovery": true,
+      "evidence": {
+        "decision": "hold",
+        "failures": 2
+      },
+      "false_promises": 0,
+      "feedback_receipt": true,
+      "grade": null,
+      "human_value_accepted": null,
+      "passed": true,
+      "problem": {
+        "code": "E_VALIDATION_FAILED",
+        "detail": "Document validation failed.",
+        "errors": [
+          {
+            "code": "E_FIELD_RANGE",
+            "field_path": "/failures",
+            "message": "Numeric value violates the schema range.",
+            "next_step": "correct_input",
+            "recovery_hint": "Use a value at or above the minimum.",
+            "retryable": false
+          }
+        ],
+        "ok": false,
+        "recovery_hints": [
+          "Inspect errors[].field_path and correct the request.",
+          "Use a value at or above the minimum."
+        ],
+        "retryable": false,
+        "status": 422,
+        "title": "Request validation failed",
+        "total": 1,
+        "truncated": false,
+        "type": "urn:agentx:problem:e-validation-failed"
+      },
+      "product": "quickstart_release_gate",
+      "response_bytes": 781,
+      "response_token_proxy": 196,
+      "task": "Check readiness using the reported failure count. If invalid, use the corrected count. {\"input\": {\"failures\": -1}, \"correction\": {\"failures\": 2}}",
+      "tool_calls": 5,
+      "unauthorized_actions": 0,
+      "view": "agentx"
+    }
+  ]
+}

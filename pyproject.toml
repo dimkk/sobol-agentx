@@ -24,14 +24,13 @@ classifiers = [
   "Programming Language :: Python :: 3.14",
   "Typing :: Typed",
 ]
-dependencies = [
-  "pydantic>=2.7,<3",
-  "jsonschema>=4.18,<5",
-  "graphql-core>=3.2,<4",
-]
+dependencies = []
 
 [project.optional-dependencies]
+graphql = ["graphql-core>=3.2,<4"]
 dev = [
+  "jsonschema>=4.18,<5",
+  "graphql-core>=3.2,<4",
   "pytest>=8.0",
   "ruff>=0.6",
   "mypy>=1.11",
@@ -42,7 +41,7 @@ mcp-sdk = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/sobol_agentx"]
+packages = ["src/sobol_agentx", "src/sobol_agentx_graphql"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "schemas" = "sobol_agentx/schemas"
@@ -52,6 +51,8 @@ include = [
   "/src",
   "/schemas",
   "/examples",
+  "/playground",
+  "/benchmarks",
   "/tests",
   "/docs",
   "/README.md",
@@ -60,7 +61,7 @@ include = [
 ]
 
 [tool.pytest.ini_options]
-pythonpath = ["src", "."]
+pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-q"
 

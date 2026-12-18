@@ -33,8 +33,6 @@ _PRIVATE_TERMS = [
     _j("po", "e2", "mcp"),
     _j("dimkk", "-obol-infra"),
     _j("shadow", "-pacer"),
-    _j("shadow", "pacer"),
-    _j("matry", "oshka"),
     _j("repo", "e"),
     _j("po", "b2"),
     _j("po", "e", ".", "ninja"),
@@ -52,6 +50,9 @@ _PRIVATE_TERMS = [
 ]
 
 _PATTERN_SPECS: list[tuple[str, re.Pattern[str]]] = [
+    # Public adapter names are allowed. Repository links and stand details never are.
+    ("internal_url", re.compile(r"(?:github[.]com[/:]|git@)[^\s]+/(?:matryoshka|shadowpacer)\b", re.I)),
+    ("internal_url", re.compile(r"\bWIN-[A-Z0-9]{8,}\b", re.I)),
     (
         "private_name",
         re.compile("|".join(re.escape(term) for term in _PRIVATE_TERMS), re.IGNORECASE),

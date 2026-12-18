@@ -12,6 +12,7 @@ from sobol_agentx import (
     Capability,
     GraphQLAdapter,
     GraphQLPolicy,
+    InMemoryFeedbackSink,
     JsonlFileFeedbackSink,
     Scenario,
     ScenarioExample,
@@ -110,7 +111,7 @@ ECONOMY_SCHEMA: dict[str, Any] = {
 }
 
 
-def build_app(feedback_path: str | os.PathLike[str] | None = None) -> AgentXApp:
+def build_app(feedback_path: str | os.PathLike[str] | None = None, *, sandbox: bool = False) -> AgentXApp:
     """Build a fully wired read-only ARPG advisor app."""
     path = Path(
         feedback_path
@@ -121,7 +122,7 @@ def build_app(feedback_path: str | os.PathLike[str] | None = None) -> AgentXApp:
         name=APP_NAME,
         version=APP_VERSION,
         summary="Read-only ARPG item reference and build DPS advisor with explicit coverage.",
-        feedback_sink=JsonlFileFeedbackSink(path),
+        feedback_sink=InMemoryFeedbackSink() if sandbox else JsonlFileFeedbackSink(path),
         default_caller=CallerContext(subject="tool-client", roles=frozenset({"reader"})),
         instructions_budget=2048,
     )
@@ -172,6 +173,7 @@ def build_app(feedback_path: str | os.PathLike[str] | None = None) -> AgentXApp:
                     title="Search helmets available at level 20",
                     input={
                         "tool": "graphql_execute",
+                        "checks": {"data.items.coverage":"covered","data.items.provenance":"$present","data.items.excludedUnknownLevelCount":"$present"},
                         "arguments": {
                             "document": ITEM_LOOKUP_QUERY,
                             "variables": {"slot": "helmet", "maxLevel": 20},
@@ -186,6 +188,7 @@ def build_app(feedback_path: str | os.PathLike[str] | None = None) -> AgentXApp:
                     title="Search rings where one item has an unknown level",
                     input={
                         "tool": "graphql_execute",
+                        "checks": {"data.items.coverage":"covered","data.items.provenance":"$present","data.items.excludedUnknownLevelCount":"$present"},
                         "arguments": {
                             "document": ITEM_LOOKUP_QUERY,
                             "variables": {"slot": "ring", "maxLevel": 20},
@@ -249,6 +252,7 @@ def build_app(feedback_path: str | os.PathLike[str] | None = None) -> AgentXApp:
                     title="Estimate DPS for a melee skill",
                     input={
                         "tool": "graphql_execute",
+                        "checks": {"data.estimateDps.estimatedDps":"$present","data.estimateDps.assumptions":"$present","data.estimateDps.provenance":"$present"},
                         "arguments": {
                             "document": DPS_QUERY,
                             "variables": {

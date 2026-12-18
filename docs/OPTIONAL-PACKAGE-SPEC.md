@@ -5,7 +5,7 @@
 ## 1. Жёсткие ограничения пакета
 
 - Python `>= 3.11`.
-- **Core-зависимости v0.1.0:** `pydantic>=2.7,<3`, `jsonschema>=4.18,<5`, `graphql-core>=3.2,<4` (готовые wheels без C-компиляции); `mcp>=1.6,<2` — только опциональный extra `[mcp-sdk]`; встроенный `sobol_agentx.mcp` не требует дополнительных зависимостей. Для импорта ядра не требуется сеть или внешние сервисы.
+- Ядро v0.1.0 использует только stdlib. Дополнения `[graphql]` и `[mcp-sdk]` устанавливаются отдельно. Независимая проверка схем через `jsonschema` входит в `[dev]`.
 - 0 демонов, 0 сетевых вызовов, 0 фоновых процессов, 0 встроенных HTTP-клиентов.
 - 0 промпт-инъекций: пакет не формирует и не инжектирует текст в промпт модели; телеметрия не инжектируется в промпт.
 - 0 доменной логики продуктов: никаких ролей доставки профилей, квот, policy packs, игровых или каталожных данных.
@@ -342,8 +342,6 @@ from typing import Any, Literal
 def validate_document(
     document: object,
     schema: Mapping[str, Any],
-    *,
-    prefer_backend: Literal["auto", "stdlib", "jsonschema"] = "auto",
 ) -> ErrorEnvelope: ...
 ```
 
@@ -351,7 +349,7 @@ def validate_document(
 
 - Возвращает `ErrorEnvelope` из `sobol_agentx.errors`: пустой `errors` (`total: 0`, `truncated: false`) означает успех; непустой — нарушения схемы.
 - Порядок ошибок детерминирован: сортировка по `(field_path, code, message)`, лимит 20, корректные `truncated`/`total`.
-- `prefer_backend="auto"`: при установленном необязательном пакете `jsonschema` используется `Draft202012Validator`; иначе — встроенный stdlib-валидатор, поддерживающий ключевые слова Draft 2020-12, необходимые для схем репозитория (`type`, `enum`, `const`, `pattern`, `required`, `properties`, `additionalProperties`, `items`, `minItems`, `maxItems`, `uniqueItems`, `minLength`, `maxLength`, `minimum`, `maximum`, `exclusiveMinimum`, `$ref` внутри документа, `allOf`, `anyOf`, `oneOf`, `not`, `if`/`then`/`else`, `contains`, `$defs`).
+- Встроенный stdlib-валидатор, поддерживающий ключевые слова Draft 2020-12, необходимые для схем репозитория (`type`, `enum`, `const`, `pattern`, `required`, `properties`, `additionalProperties`, `items`, `minItems`, `maxItems`, `uniqueItems`, `minLength`, `maxLength`, `minimum`, `maximum`, `exclusiveMinimum`, `$ref` внутри документа, `allOf`, `anyOf`, `oneOf`, `not`, `if`/`then`/`else`, `contains`, `$defs`).
 - Если выбранный backend не поддерживает встретившееся ключевое слово схемы, функция `MUST` завершаться fail-closed ошибкой `E_VALIDATOR_UNSUPPORTED`, а не молчаливым `PASS`.
 - Необязательная зависимость `jsonschema` не импортируется на верхнем уровне модуля и не требуется для работы `errors`, `capabilities`, `lifecycle`, `telemetry`, `canon`.
 - Нарушения схемы отображаются в коды семейства `E_SCHEMA_*`; путь формируется как RFC 6901 pointer.
