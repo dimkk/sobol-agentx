@@ -112,8 +112,8 @@ def test_trace_and_stand():
     editor = registry["demo_editorial_assistant"]()
     assert run(editor, "draft_publish_update", counter=True)["result"]["status"] == 403
     stand = registry["matryoshka"]()
-    assert run(stand, "assign_role_story")["passed"]
-    data = run(stand, "inspect_evidence_story")["result"]["data"]
+    assert run(stand, "resume_or_hand_off_seat", example=1)["passed"]
+    data = run(stand, "inspect_evidence_and_gate")["result"]["data"]
     assert data["role"] == "observer" and data["status"] == "BLOCKED" and not data["admitted"]
     quota = run(registry["shadowpacer"](), "quota_window_story")["result"]["data"]
     assert quota["remaining"] is None and quota["pacing_owner"] == "Pacer"

@@ -82,6 +82,7 @@ class ScenarioGuidance:
 
     steps: list[ScenarioStep]
     gap_policy: str = ""
+    reference: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if (
@@ -90,11 +91,16 @@ class ScenarioGuidance:
             or not all(isinstance(step, ScenarioStep) for step in self.steps)
         ):
             raise ValueError("Guidance requires one or more ScenarioStep entries")
+        if not isinstance(self.reference, dict):
+            raise ValueError("Expected a reference mapping")
         if not isinstance(self.gap_policy, str):
             raise ValueError("Expected gap policy text")
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        result = asdict(self)
+        if not self.reference:
+            del result["reference"]
+        return result
 
 
 @dataclass(slots=True)
@@ -149,7 +155,7 @@ class Scenario:
             for item in self.counterexamples
         ]
         if self.status_reason is not None:
-            self.status_reason = str(self.status_reason)[:160]
+            self.status_reason = str(self.status_reason)[:1024]
 
     def to_summary(self, status: ScenarioStatus, reason: str | None) -> dict[str, Any]:
         return {

@@ -71,7 +71,9 @@ def test_all_factories_publish_both_versions_and_keep_evidence_separate():
             if key != "scenarios":
                 assert spec[key] == catalog[key] == app.contract_summary()[key]
         assert spec["value"] == index["value"]
-        assert spec["verification"] == index["verification"]
+        assert index["verification"] == {
+            k: v for k, v in spec["verification"].items() if k != "comparisons"
+        }
         assert spec["verification"]["status"] == "NOT_RUN"
         assert not spec["verification"]["evidence"]
         assert spec["value"]["outcome"] != spec["summary"]

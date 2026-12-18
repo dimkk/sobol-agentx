@@ -365,7 +365,7 @@ def test_l1_7_repository_structure_and_links() -> None:
         for target in re.findall(r"\[[^\]]*\]\(([^)]+)\)", text):
             if target.startswith(("http://", "https://", "#", "mailto:")):
                 continue
-            target_path = (REPO_ROOT / target.split("#")[0]).resolve()
+            target_path = (path.parent / target.split("#")[0]).resolve()
             link_checked += 1
             if not target_path.exists():
                 link_missing.append((rel, target))

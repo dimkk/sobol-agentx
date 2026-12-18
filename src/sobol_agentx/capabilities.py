@@ -379,7 +379,7 @@ class CapabilityRegistry:
             if value is not None:
                 header["value"] = value.to_dict()
             if verification is not None:
-                header["verification"] = verification.to_dict()
+                header["verification"] = verification.index_summary()
         selected: list[dict[str, Any]] = []
         truncated = False
         for entry in entries[:48]:
