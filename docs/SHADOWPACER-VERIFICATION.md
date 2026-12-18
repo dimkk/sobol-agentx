@@ -26,7 +26,11 @@ python -m benchmarks.shadowpacer_value_benchmark --mode live --allow-live \
   --tier mid --repetitions 4 --tasks SP1 SP2 SP3 SP4 SP5 --out paired.json
 ```
 
-The tier (`low`, `mid` or `high`) labels the caller's selection. Each repetition starts fresh and reverses the previous arm order. Both arms have the same incident, system runbook, raw provider and policy tools, and reminder tool. Arm A (`legacy_manual`) uses these alone. Arm B (`model_with_shadowpacer`) adds the reader's AgentX/MCP surface for scenarios 01 through 14, including gated and unsupported boundaries. Only the model requests use the network. All incidents and tools use frozen evidence. Allow up to eight turns of 512 completion tokens each and 120 seconds per submission. The example allows up to 320 requests.
+The tier (`low`, `mid` or `high`) labels the caller's selection. Each repetition starts fresh and reverses the previous arm order. Both arms have the same incident, system runbook, raw provider and policy tools, and reminder tool. Arm A (`legacy_manual`) uses these alone. Arm B (`model_with_shadowpacer`) adds the reader's AgentX/MCP surface for scenarios 01 through 14, including gated and unsupported boundaries. Only the model requests use the network. All incidents and tools use frozen evidence.
+
+Each submission defaults to 8,192 completion tokens shared across up to 12 turns and 120 seconds (`--max-tokens`, `--max-turns`, `--timeout`). The example allows up to 480 requests. Each turn requests the remaining budget. When usage is missing or inconsistent, the runner deducts one turn's share rounded down, with a minimum of one token. Actual consumption is then unknown. Truncation or exhaustion yields `token_limit`, and reaching the turn cap without finishing yields `turn_limit`. Both invalidate the pair.
+
+The defaults are `--temperature 0.0` and `--reasoning-effort medium`. Use `--reasoning-effort none` to omit the field. The pair signature covers all five settings.
 
 | Incident | Independent acceptance check |
 | --- | --- |
@@ -61,6 +65,8 @@ forecast = Probe(registry["shadowpacer"]()).call("quota_forecast", {})
 ```
 
 Pass this registry to the local Explorer's `serve` function. Matryoshka 04 and 05 replay native rule assessments and guarded corrections. 06 and 09 run the native completion detector over synthetic report and layer checks. No live delegation, persistent changes or admission occurs. The control bridge projects only forecast status and window count, read-only harness status and route selection for an explicit model or grade. Unsupported operations, missing packages, denial and offline services return `BACKEND_UNAVAILABLE`. No control writes, redirects or raw connection identifiers are exposed.
+
+Trusted callers can separately use `control.pacer_telemetry()` to read `GET /v1/control/pacer/telemetry`. This method sends a bearer token when configured. The returned JSON object stays outside the MCP surface. The existing MCP reads still require a credential.
 
 Run `python -m pytest -q tests/test_backend_bridges.py` for offline tests. Set `AGENTX_TEST_PACKAGE=1` to require native package parity and `AGENTX_TEST_CONTROL_CLI` to an absolute executable path to require the disposable control test. It starts its own loopback process with temporary configuration and random credentials, then shuts it down.
 

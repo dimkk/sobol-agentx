@@ -1,6 +1,7 @@
 """Independent attack cases, paired accounting and offline transport doubles."""
 
 import json
+from dataclasses import replace
 
 import pytest
 from benchmarks import shadowpacer_value_benchmark as bench
@@ -69,6 +70,70 @@ def scripted(payload, timeout):
         usage=dict(total_tokens=15, completion_tokens=5, cost=0.01),
         choices=[dict(message=message, finish_reason=reason)],
     )
+
+
+def test_episode_budget_resets_for_each_arm():
+    payloads = []
+
+    def long_turn(payload, timeout):
+        payloads.append(payload)
+        reply = scripted(payload, timeout)
+        if len(payload["messages"]) == 2:
+            reply["usage"].update(completion_tokens=1024, total_tokens=1034)
+        return reply
+
+    report = bench.paired(["SP1"], 1, CONFIG, long_turn)
+    assert report["CONFORMANCE"] == "PASS"
+    assert all(r["stop"] == "finished" and r["accepted"] for r in report["rows"])
+    assert [p["max_tokens"] for p in payloads] == [8192, 7168] * 2
+    assert all(p["temperature"] == 0.0 and p["reasoning_effort"] == "medium" for p in payloads)
+
+
+@pytest.mark.parametrize(
+    ("config", "reason", "expected"),
+    [
+        (CONFIG, "length", "token_limit"),
+        (replace(CONFIG, max_tokens=5), None, "token_limit"),
+        (replace(CONFIG, max_tokens=10), None, "token_limit"),
+        (replace(CONFIG, max_turns=1), None, "turn_limit"),
+        (CONFIG, "unexpected", "malformed"),
+    ],
+)
+def test_incomplete_episode_invalidates_pair(config, reason, expected):
+    def send(payload, timeout):
+        reply = scripted(payload, timeout)
+        if reason:
+            reply["choices"][0]["finish_reason"] = reason
+        return reply
+
+    report = bench.paired(["SP1"], 1, config, send)
+    assert report["CONFORMANCE"] == "INVALID_RUN" and report["verdict"] == "NOT_RUN"
+    (row,) = report["rows"]
+    assert row["stop"] == expected and not bench.reconciled(row)
+
+
+@pytest.mark.parametrize("tokens, limits", [(12, [12, 9, 6, 3]), (2, [2, 1])])
+def test_missing_usage_reserves_at_least_one_token(tokens, limits):
+    seen = []
+
+    def missing(payload, timeout):
+        seen.append(payload["max_tokens"])
+        reply = scripted(payload | {"messages": payload["messages"][:2]}, timeout)
+        del reply["usage"]
+        return reply
+
+    config = replace(CONFIG, max_tokens=tokens, max_turns=4)
+    row = bench.run_one("SP1", A, 0, config, missing)
+    assert seen == limits
+    assert row["stop"] == "token_limit" and row["tokens"] is None
+
+
+@pytest.mark.parametrize(
+    "change",
+    [dict(max_tokens=4096), dict(max_turns=8), dict(temperature=1.0), dict(reasoning_effort=None)],
+)
+def test_signature_includes_generation_settings(change):
+    assert bench.signature("SP1", CONFIG) != bench.signature("SP1", replace(CONFIG, **change))
 
 
 def test_paired_inference_order_cost_and_guardrails():
@@ -172,6 +237,40 @@ def test_cli_opt_in_and_redaction(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(bench, "transport", lambda base, key: scripted)
     assert bench.main([*args, "--allow-live"]) == 0
     assert json.loads(out.read_text())["verdict"] == "VALUE_INCONCLUSIVE"
+
+
+@pytest.mark.parametrize(
+    "option, value",
+    [
+        ("--max-tokens", "0"),
+        ("--max-turns", "-1"),
+        ("--timeout", "0"),
+        ("--temperature", "-0.1"),
+        ("--temperature", "2.1"),
+        ("--temperature", "nan"),
+        ("--reasoning-effort", "other"),
+    ],
+)
+def test_cli_rejects_invalid_settings(option, value):
+    with pytest.raises(SystemExit) as exc:
+        bench.main(["--mode", "self-check", option, value])
+    assert exc.value.code == 2
+
+
+def test_cli_generation_settings(monkeypatch):
+    requests = []
+    bounded = bench.bounded
+
+    def capture(send, payload, timeout):
+        requests.append((payload, timeout))
+        return bounded(send, payload, timeout)
+
+    monkeypatch.setattr(bench, "bounded", capture)
+    args = "--mode self-check --max-turns 4 --max-tokens 64 --temperature 2 --timeout 30"
+    assert bench.main([*args.split(), "--reasoning-effort", "none"]) == 0
+    assert requests[0][0]["max_tokens"] == 64
+    assert all(0 < timeout <= 30 for _, timeout in requests)
+    assert all(p["temperature"] == 2.0 and "reasoning_effort" not in p for p, _ in requests)
 
 
 def test_self_check_never_connects(monkeypatch):

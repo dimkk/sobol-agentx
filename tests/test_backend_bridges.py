@@ -46,6 +46,7 @@ def test_package_never_implicit(monkeypatch):
     "url",
     [
         "https://example.invalid:443",
+        "http://192.0.2.1:8080",
         "http://localhost.example:1",
         "http://localhost@external:1",
         "http://[::1]:1/other",
@@ -62,6 +63,60 @@ def test_package_never_implicit(monkeypatch):
 def test_control_rejects_non_loopback_and_ambiguous_origins(url):
     with pytest.raises(ValueError):
         LoopbackShadowPacer(url, token="fixture")
+
+
+def test_pacer_telemetry_read_only():
+    calls = []
+    snapshot = {"read_only": True, "windows": [{"remaining": 0.5}]}
+    body = json.dumps(snapshot).encode()
+    status = 200
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            calls.append(
+                (self.path, self.headers.get("Authorization"), self.headers.get("Content-Length"))
+            )
+            self.send_response(status)
+            if status == 307:
+                self.send_header("Location", "/other")
+            self.end_headers()
+            self.wfile.write(body)
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        origin = f"http://127.0.0.1:{server.server_port}"
+        token = secrets.token_hex()
+        backend = LoopbackShadowPacer(origin, token=token)
+        anonymous = LoopbackShadowPacer(origin)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            assert anonymous.read("harness_status", {}) == backends.unavailable()
+            assert backend.read("pacer_telemetry", {}) == backends.unavailable()
+            assert anonymous.pacer_telemetry() == backend.pacer_telemetry() == snapshot
+            path = "/v1/control/pacer/telemetry"
+            assert calls == [(path, None, None), (path, "Bearer " + token, None)]
+            for invalid in (
+                b"[]",
+                b"null",
+                b"{",
+                b'{"error":"denied"}',
+                b'{"n":1,"n":2}',
+                b'{"n":NaN}',
+                b'{"n":1e999}',
+                b"{}" + b" " * 262143,
+            ):
+                body = invalid
+                assert backend.pacer_telemetry() == backends.unavailable()
+            status, body = 307, b"{}"
+            calls.clear()
+            assert backend.pacer_telemetry() == backends.unavailable()
+            assert calls == [(path, "Bearer " + token, None)]
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 def test_read_projection_no_redirect_no_fallback():
