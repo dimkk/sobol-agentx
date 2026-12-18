@@ -434,6 +434,20 @@
     #stories button {
       min-width: 0;
     }
+    #stories small {
+      flex-basis: 100%;
+      font-weight: 400;
+      line-height: 1.4;
+    }
+    .fold { border: 0; margin: 0; }
+    .fold > summary {
+      color: var(--teal);
+      font-size: 1.25rem;
+      padding: 0;
+    }
+    .fold[open] > summary { margin-bottom: 14px; }
+    #reason, #guidance, #limits { overflow-wrap: anywhere; }
+    #comparisons dl { padding: 0 14px; overflow-wrap: anywhere; }
     #goal {
       font-size: 17px;
       font-weight: 600;
@@ -606,17 +620,21 @@
         </div>
       </section>
       <section id="capabilities" class="block">
-        <h2>3. Capabilities</h2>
-        <p class="muted">
-          Open a tool to inspect its input and any declared output schema.
-        </p>
-        <div id="tools"></div>
+        <details class="fold">
+          <summary>3. Capabilities <span id="toolCount"></span></summary>
+          <p class="muted">
+            Open a tool to inspect its input and any declared output schema.
+          </p>
+          <div id="tools"></div>
+        </details>
       </section>
       <section id="constraints" class="block">
-        <h2>4. Constraints</h2>
-        <div class="columns" id="access"></div>
-        <dl id="policies"></dl>
-        <div id="limits"></div>
+        <details class="fold">
+          <summary>4. Constraints <span id="policyCount"></span></summary>
+          <div class="columns" id="access"></div>
+          <dl id="policies"></dl>
+          <div id="limits"></div>
+        </details>
       </section>
       <section id="verification" class="block">
         <h2>5. Verification</h2>
@@ -624,8 +642,12 @@
           A successful tool call ≠ delivered human value. Check the outcome
           against the user's goal.
         </p>
+        <h3>Scenario Verification Criteria</h3>
         <div id="proof"></div>
         <p id="check" class="muted" aria-live="polite"></p>
+        <h3>Empirical Product Value Comparisons</h3>
+        <p>Plain Model [system prompt + skills] vs Same Model + Product</p>
+        <div id="comparisons"></div>
       </section>
       <section id="feedback" class="block">
         <h2>6. Feedback</h2>
@@ -740,6 +762,38 @@
       for (const item of items) list.append(node("li", item));
       return list;
     }
+    function boundaries(item) {
+      const caps = spec.capabilities.filter(c => item.capability_refs?.includes(c.name));
+      return [...new Set([
+        item.reason, item.permission,
+        ...(item.required_permissions || []),
+        ...(item.required_flags || []),
+        ...(item.preconditions || []),
+        ...caps.flatMap(c => [
+          c.reason, c.permission, ...(c.required_flags || []), ...(c.preconditions || []),
+        ]),
+        (item.requires_confirmation || caps.some(c => c.requires_confirmation)) && "Confirmation required",
+      ].filter(Boolean))].join(" · ");
+    }
+    function comparisons(rows = []) {
+      const box = $("comparisons");
+      box.replaceChildren();
+      if (!rows.length) box.append(node("p", "NOT_RUN · No comparisons supplied."));
+      for (const row of rows) {
+        const card = node("details"), summary = node("summary",
+          [row.comparison_id, row.scenario, row.status].join(" · "));
+        if (row.outcome_summary) summary.append(node("small", row.outcome_summary));
+        const values = node("dl");
+        for (const [key, value] of Object.entries(row)) {
+          if (["comparison_id", "scenario", "status", "outcome_summary"].includes(key)) continue;
+          const text = Array.isArray(value) ? value.join(", ") : value;
+          if (!text && row.status === "NOT_RUN") continue;
+          values.append(node("dt", key.replaceAll("_", " ")), node("dd", text ?? "Unknown"));
+        }
+        card.append(summary, values);
+        box.append(card);
+      }
+    }
     function draw() {
       clear();
       spec = specs.agentx;
@@ -785,6 +839,9 @@
       if (!tools.childElementCount)
         tools.append(node("p", "No product tools available to this caller."));
       const constraints = spec.constraints;
+      const n = specs.baseline.tools.length, p = Object.keys(constraints.policies || {}).length;
+      $("toolCount").textContent = "(" + n + (n === 1 ? " tool)" : " tools)");
+      $("policyCount").textContent = "(" + p + (p === 1 ? " policy)" : " policies)");
       $("access").replaceChildren(
         fact("Current roles", constraints.roles?.join(", ") || "None listed"),
         fact(
@@ -802,23 +859,18 @@
       const limits = $("limits");
       limits.replaceChildren();
       for (const item of [...spec.scenarios, ...spec.capabilities]) {
-        const requirements = [
-          item.permission,
-          ...(item.required_permissions || []),
-          ...(item.required_flags || []),
-          ...(item.preconditions || []),
-          item.requires_confirmation && "Confirmation required",
-        ].filter(Boolean);
-        if (!item.reason && !requirements.length) continue;
+        const requirements = boundaries(item);
+        if (!requirements) continue;
         const line = node("p");
         line.append(
           node("span", item.status, "tag " + item.status),
           node("strong", " " + (item.title || item.name) + " · "),
-          [item.reason, ...requirements].filter(Boolean).join(" · "),
+          requirements,
         );
         limits.append(line);
       }
       const v = spec.verification;
+      comparisons(v?.comparisons);
       $("proof").replaceChildren();
       if (v)
         $("proof").append(
@@ -840,6 +892,8 @@
       for (const s of spec.scenarios) {
         const b = node("button", s.title);
         b.append(node("span", s.status, "tag " + s.status));
+        const limits = boundaries(s);
+        if (limits) b.append(node("small", limits));
         b.onclick = () => select(s);
         $("stories").append(b);
       }
@@ -981,7 +1035,7 @@
         b.setAttribute("aria-pressed", spec.scenarios[i] === story),
       );
       $("goal").textContent = s.human_value;
-      $("reason").textContent = s.reason || "";
+      $("reason").textContent = boundaries(s);
       $("guidance").replaceChildren();
       $("criteria").replaceChildren(
         bullets(s.acceptance_criteria || []),
@@ -1022,6 +1076,8 @@
         if (s.guidance.gap_policy)
           panel.append(node("p", s.guidance.gap_policy));
         $("guidance").append(panel);
+        if (s.guidance.reference)
+          $("guidance").append(detail("Reference catalog", s.guidance.reference));
       }
       $("example").replaceChildren();
       for (const group of ["examples", "counterexamples"])
@@ -1108,7 +1164,9 @@
       function flatten(o) {
         if (!o || typeof o !== "object") return;
         for (const [k, v] of Object.entries(o)) {
-          if (Array.isArray(v)) facts.push(k + " · " + v.length);
+          if (Array.isArray(v))
+            facts.push(k + " · " + (v.length && v.length <= 7 && v.every(x => typeof x === "string")
+              ? v.join(" → ") : v.length));
           else if (v && typeof v === "object") flatten(v);
           else facts.push(k + " · " + String(v));
         }

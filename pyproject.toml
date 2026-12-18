@@ -30,6 +30,7 @@ dependencies = []
 benchmark = ["tiktoken>=0.8,<1"]
 graphql = ["graphql-core>=3.2,<4"]
 dev = [
+  "cryptography>=42",
   "jsonschema>=4.18,<5",
   "graphql-core>=3.2,<4",
   "pytest>=8.0",

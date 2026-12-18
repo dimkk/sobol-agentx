@@ -61,12 +61,17 @@ python -m benchmarks.paired_e2e_benchmark --mode self-check
 
 Self-check exercises fixtures and grading offline. Live results remain **NOT_RUN** until an operator explicitly enables provider calls.
 
+## Matryoshka verification
+
+Explore 14 scenarios, including gated operations, five prohibited actions and two unsupported workflows. The [value benchmark](docs/MATRYOSHKA-VERIFICATION.md) compares a strong prompt and skills with the same model plus sandbox controls. Live comparisons are **NOT_RUN**. The [core gaps](docs/MATRYOSHKA-CORE-GAPS.md) explain the missing proof and why longitudinal improvement remains blocked. S0 retains its original admission fixture and tool schema for reproducibility.
+
 ## Add a product
 
 1. Copy [the release gate](examples/quickstart_new_product/app.py) into `examples/my_product/app.py`. Give it a unique `PRODUCT_ID` or remove the override to use the directory name.
 2. Return a fresh `AgentXApp` from `build_app()`. Give it a technical `summary`, a `ProductValue(audience, outcome, why, not_for)`, `policies` and a `ProductVerification(method, criteria)`. Register your handler, schemas and scenario. Use `human_value` for the outcome of that one task. An example supplies `tool`, `arguments` and optional `checks` against fields in the returned data. Use a disposable store and in-memory feedback.
 3. Optionally add `guidance=ScenarioGuidance(steps=[ScenarioStep("Inspect", outputs=["decision"])])` to a scenario. Its ordered advice is available through discovery and detail. The model chooses which actions to take.
-4. Restart the server. All six sections appear without Explorer edits. Try a counterexample and inspect the local receipt. To expose the example over stdio run `python -m examples.quickstart_new_product.app`.
+4. Optionally add `EmpiricalComparison` entries to `ProductVerification.comparisons`. Full discovery exposes the run details while the bounded index retains only the original verification fields.
+5. Restart the server. All six sections appear without Explorer edits. Try a counterexample and inspect the local receipt. To expose the example over stdio run `python -m examples.quickstart_new_product.app`.
 
 ## Architecture and verification
 

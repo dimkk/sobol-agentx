@@ -61,6 +61,7 @@ TOOL_DISCOVER_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
     "properties": {
+        "view": {"enum": ["full"]},
         "tag": {"type": "string", "minLength": 1, "maxLength": 64},
         "include_unavailable": {"type": "boolean", "default": True},
     },

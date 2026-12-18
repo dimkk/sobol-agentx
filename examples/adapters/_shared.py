@@ -4,7 +4,7 @@ from sobol_agentx import Capability, Scenario, ScenarioExample
 
 
 def expose(
-    app, name, title, value, handler, fields, sample, checks, *, driver=None, permission=None
+    app, name, title, value, handler, fields, sample, checks, *, driver=None, permission=None, story=True
 ):
     cap = Capability(
         name,
@@ -23,6 +23,8 @@ def expose(
     app.register_capability(cap)
     if driver:
         app.attach_lifecycle(drivers={name: driver})
+    if not story:
+        return
     tool = "plan_" + name if driver else name
     expected = ", ".join(f"{key} = {val}" for key, val in checks.items())
     app.register_scenario(

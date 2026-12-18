@@ -295,6 +295,21 @@ def live(probe, tools, prompt, model):
     }
 
 
+class ProtocolSurface:
+    """Pin the measured tools/list schema before the optional full-view selector."""
+
+    def __init__(self, app):
+        self.client = Probe(app).client
+        self.call_tool = self.client.call_tool
+
+    def list_tools(self):
+        tools = self.client.list_tools()
+        for tool in tools:
+            if tool["name"] == "agentx_discover":
+                tool["inputSchema"]["properties"].pop("view", None)
+        return tools
+
+
 def benchmark(mode="deterministic"):
     if mode not in ("deterministic", "live-openai-compat"):
         raise ValueError("Invalid benchmark mode")
@@ -313,7 +328,9 @@ def benchmark(mode="deterministic"):
         for product, prompt, facts, expected, correction in TASKS:
             task = prompt + " " + json.dumps({"input": facts, "correction": correction})
             for view in ("baseline", "agentx"):
-                probe = Probe(products[product](), view)
+                make = products[product]
+                app = make(protocol_fixture=True) if product == "matryoshka" else make()
+                probe = Probe(ProtocolSurface(app), view)
                 tools = probe.tools()
                 row = (
                     live(probe, tools, task, os.environ["S0_" + grade])

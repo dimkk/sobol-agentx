@@ -15,7 +15,7 @@ def smoke():
     }
     results = {}
     for key, stories in cases.items():
-        app = products[key]()
+        app = products[key](protocol_fixture=True) if key == "matryoshka" else products[key]()
         for story in stories:
             report = run(app, story)
             if not report["passed"]:
