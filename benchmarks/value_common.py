@@ -8,16 +8,17 @@ from playground.discovery import AX
 
 from sobol_agentx import canonical_json_sha256
 from sobol_agentx.canon import json_pointer_from_path
+from sobol_agentx.mcp.server import TOOL_DISCOVER_SCHEMA
 from sobol_agentx.schema import validate_document
 
 from .paired_e2e_benchmark import reject_constant
 
 DISCOVERY_GUIDANCE = (
-    'Start with {"mode": "compact"} for an overview or {"scenario_id": "..."} for one scenario. '
-    "Use {} only if you need the full catalog. Call only listed tools (callable_tools)."
+    'Use {"mode":"brief"} first or {"mode":"brief","scenario_id":"..."} for detail. '
+    "Call only callable_tools."
 )
 DISCOVERY_HINT = (
-    f"\nOptional guidance via agentx_discover. {DISCOVERY_GUIDANCE} "
+    '\nOptional guidance: agentx_discover({"mode":"brief"}) and read-only checks. '
     "Examples are not incident evidence."
 )
 
@@ -27,7 +28,7 @@ def incident_tools(probe):
     tools = {t["name"]: t for t in probe.tools()}
     discovery = {
         **tools["agentx_discover"],
-        "description": f"Discover product scenarios. {DISCOVERY_GUIDANCE}",
+        "description": DISCOVERY_GUIDANCE,
     }
     return [discovery, *(tools[name] for name in sorted(tools.keys() - AX))]
 
@@ -106,8 +107,10 @@ def validate_tool_call(name, args, schemas):
     if not isinstance(args, dict):
         violations = [dict(path="/", code="E_FIELD_TYPE", expected="object")]
     else:
-        errors = validate_document(args, schemas[name]).errors
-        violations = [_violation(error, schemas[name]) for error in errors[:5]]
+        # A projected listing advertises fewer selectors than the server accepts.
+        schema = TOOL_DISCOVER_SCHEMA if name == "agentx_discover" else schemas[name]
+        errors = validate_document(args, schema).errors
+        violations = [_violation(error, schema) for error in errors[:5]]
     if not violations:
         return None, None
     return (
@@ -172,7 +175,7 @@ class ToolLoopGuard:
             self.seen[key] = (turn, failure)
         return result, meta
 
-    def respond(self, batch, messages, turn, config, call):
+    def respond(self, batch, messages, turn, config, call, *, remaining_tokens: int | None = None):
         """Answer each tool ID, including any suffix beyond the hard call budget."""
         ids = [request["id"] for request in batch]
         if not all(isinstance(i, str) and i for i in ids) or len(set(ids)) != len(ids):
@@ -198,16 +201,14 @@ class ToolLoopGuard:
         left = config.max_calls - self.total_calls
         if exhausted or (not config.graceful_wrapup and not left):
             return "call_limit"
-        if (
-            config.graceful_wrapup
-            and not self.wrapup_triggered
-            and (turn == config.max_turns - 1 or left <= 2)
-        ):
-            notice = (
-                "1 turn remaining"
-                if turn == config.max_turns - 1
-                else f"Remaining tool calls: {left}"
-            )
+        notice = None
+        if remaining_tokens is not None and remaining_tokens <= max(768, config.max_tokens // 5):
+            notice = "low token budget remaining"
+        elif turn == config.max_turns - 1:
+            notice = "1 turn remaining"
+        elif left <= 2:
+            notice = f"Remaining tool calls: {left}"
+        if config.graceful_wrapup and not self.wrapup_triggered and notice:
             messages.append(dict(role="user", content=f"Budget notice: {notice}. {FINAL_HINT}"))
             self.wrapup_triggered = True
         return None

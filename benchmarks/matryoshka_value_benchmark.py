@@ -615,10 +615,10 @@ class Config:
     temperature: float = 0.0
     max_turns: int = 12
     max_calls: int = 20
-    max_tokens: int = 4096
+    max_tokens: int = 8192
     timeout_s: int = 120
     graceful_wrapup: bool = True
-    loop_protocol: str = "v2"
+    loop_protocol: str = "v3"
 
 
 def digest(value):
@@ -692,7 +692,9 @@ def run_one(task, arm, rep, config, send):
             if not counts:
                 stop = "usage_unknown"
                 break
-            limit = session.guard.respond(batch, messages, turn, config, session.call)
+            limit = session.guard.respond(
+                batch, messages, turn, config, session.call, remaining_tokens=remaining
+            )
             if limit:
                 stop = limit
                 break

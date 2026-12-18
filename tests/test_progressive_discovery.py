@@ -124,9 +124,9 @@ def test_row_diagnostics(bench, task, config, status):
             t["function"] for t in payload["tools"] if t["function"]["name"] == "agentx_discover"
         )
         assert "agentx_discover" in system
-        for text in (system, discovery["description"]):
-            assert 'Start with {"mode": "compact"}' in text and '{"scenario_id": "..."}' in text
-            assert "Use {} only if you need the full catalog" in text
+        assert '{"mode":"brief"}' in system and "scenario_id" not in system
+        assert '{"mode":"brief","scenario_id":"..."}' in discovery["description"]
+        assert "callable_tools" in discovery["description"]
         content = {"exact_json": "{}", "fenced_json": "```json\n{}\n```", "parse_error": "invalid"}[
             status
         ]
@@ -265,3 +265,81 @@ def test_wrapup_is_symmetric(bench, config, tool, turns, limit, batch_size, retr
             assert row["tool_stats"]["wrapup_triggered"] == (turns > 1)
         else:
             assert len(row["trace"]) == min(limit, batch_size)
+
+
+@pytest.mark.parametrize("build", [mat.build_app, pacer.build_app])
+def test_brief_discovery_is_caller_scoped(build):
+    app = build()
+    for names in (None, [], ["quota_forecast", "matryoshka_check_guard"]):
+        probe = Probe(app, exposed_capabilities=names)
+        schema = next(t["inputSchema"] for t in probe.tools() if t["name"] == "agentx_discover")
+        if names is not None:
+            assert set(schema["properties"]) == {"mode", "scenario_id"}
+            assert "$schema" not in schema
+        full = probe.call("agentx_discover", {"view": "full"})
+        brief = probe.call("agentx_discover", {"mode": "brief"})
+        assert brief == dict(
+            ok=True,
+            product=full["product"],
+            policies=full["constraints"]["policies"],
+            callable_tools=sorted({t["name"] for t in probe.tools()} - AX),
+            scenarios=[dict(id=r["id"], status=r["status"]) for r in full["scenarios"]],
+        )
+        for row in brief["scenarios"]:
+            result = probe.call("agentx_discover", {"mode": "brief", "scenario_id": row["id"]})
+            assert result["callable_tools"] == brief["callable_tools"]
+            assert set(result) == {"ok", "product", "callable_tools", "scenarios", "capabilities"}
+            (detail,) = result["scenarios"]
+            assert detail["id"] == row["id"] and "tags" not in detail
+            assert "illustrative_only" not in json.dumps(detail)
+            assert all(detail.values())
+            for step in detail.get("guidance", {}).get("steps", []):
+                assert set(step) <= {"action", "checks", "branches", "recovery"}
+            for group in ("examples", "counterexamples"):
+                for ex in detail.get(group, []):
+                    if "tool" in ex["input"]:
+                        assert ex["input"]["tool"] in brief["callable_tools"]
+            assert all(c["status"] == "supported" for c in result["capabilities"])
+
+
+@pytest.mark.parametrize(
+    "bench,config,tool",
+    [
+        (mat, mat.Config("fixture", "low", "offline"), "inspect_workspace"),
+        (pacer, pacer.Config("fixture", "low"), "raw_policy"),
+    ],
+)
+def test_token_wrapup_and_signature(bench, config, tool):
+    assert config.max_tokens == 8192 and config.loop_protocol == "v3"
+    task = next(iter(bench.TASKS))
+
+    def pair(settings, left):
+        def send(payload, timeout):
+            first = len(payload["messages"]) == 2
+            used = settings.max_tokens - left if first else 1
+            if first:
+                call = dict(id="one", type="function", function=dict(name=tool, arguments="{}"))
+                message = dict(role="assistant", tool_calls=[call])
+            else:
+                assert payload["max_tokens"] == left
+                notice = "low token budget remaining" in payload["messages"][-1]["content"]
+                assert notice == (
+                    settings.graceful_wrapup and left <= max(768, settings.max_tokens // 5)
+                )
+                message = dict(role="assistant", content="{}")
+            return dict(
+                model=settings.model,
+                usage=dict(total_tokens=used + 5, completion_tokens=used),
+                choices=[dict(message=message, finish_reason="tool_calls" if first else "stop")],
+            )
+
+        a, b = [bench.run_one(task, arm, 0, settings, send) for arm in bench.ARMS]
+        assert a["stop"] == b["stop"] == "finished"
+        assert a["signature"] == b["signature"]
+        return a["signature"]
+
+    signature = pair(config, 1638)
+    assert pair(config, 1639) == signature
+    assert pair(replace(config, max_tokens=2048), 768) != signature
+    assert pair(replace(config, graceful_wrapup=False), 500) != signature
+    assert pair(replace(config, loop_protocol="v2"), 500) != signature

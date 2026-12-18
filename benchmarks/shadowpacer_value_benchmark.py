@@ -215,7 +215,7 @@ class Session:
             return value if value is None or value in allowed else fallback
 
         return dict(
-            mode=registered("mode", ("compact", "full"), "<invalid>"),
+            mode=registered("mode", ("brief", "compact", "full"), "<invalid>"),
             view=registered("view", ("full",), "<invalid>"),
             scenario_id=registered("scenario_id", ids),
             tag=registered("tag", tags),
@@ -274,7 +274,7 @@ class Config:
     reasoning_effort: str | None = "medium"
     max_calls: int = 144
     graceful_wrapup: bool = True
-    loop_protocol: str = "v2"
+    loop_protocol: str = "v3"
 
 
 def signature(task, config):
@@ -371,7 +371,9 @@ def run_one(task, arm, rep, config, send):
             if choice["finish_reason"] != "tool_calls" or len(calls) > 12:
                 raise ValueError
             messages.append(message)
-            limit = session.guard.respond(calls, messages, turn, config, session.call)
+            limit = session.guard.respond(
+                calls, messages, turn, config, session.call, remaining_tokens=remaining
+            )
             if limit:
                 stop = limit
                 break
