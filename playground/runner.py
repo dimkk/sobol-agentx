@@ -4,7 +4,7 @@ import re
 
 from sobol_agentx import InMemoryMcpClient, McpServer
 
-from .discovery import SANDBOX, TOOL_REPORT_FEEDBACK, Probe, discover
+from .discovery import TOOL_REPORT_FEEDBACK, Probe, discover
 
 
 def check_fields(data, expectations):
@@ -118,6 +118,14 @@ def run(target, scenario, view="agentx", example=0, counter=False, arguments=Non
                     and (not codes or result.get("code") in codes),
                 }
             )
+        elif spec["mode"] == "CONTROL_READ_ONLY":
+            # Synthetic quota and routing predictions do not apply to a control service.
+            checks.append(
+                {
+                    "criterion": "Received a read-only control projection",
+                    "passed": result.get("data", {}).get("backend") == "control",
+                }
+            )
         else:
             checks.append({"criterion": "Tool completed", "passed": result.get("ok", True)})
             checks.extend(check_fields(result.get("data"), seed.get("checks", {})))
@@ -134,7 +142,7 @@ def run(target, scenario, view="agentx", example=0, counter=False, arguments=Non
             },
         )
     return {
-        "mode": SANDBOX,
+        "mode": spec["mode"],
         "view": view,
         "scenario": scenario,
         "passed": passed,

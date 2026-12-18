@@ -153,7 +153,7 @@ def discover(target, view="agentx"):
     return {
         "summary": catalog.get("summary", "Flat MCP tools"),
         "view": probe.view,
-        "mode": SANDBOX,
+        "mode": getattr(probe.app, "backend_mode", SANDBOX),
         "capabilities": capabilities,
         "contract_version": catalog.get("contract_version"),
         "value": catalog.get("value"),
