@@ -122,8 +122,13 @@ class Scenario:
     explicit_status: ScenarioStatus | None = None
     status_reason: str | None = None
     guidance: ScenarioGuidance | None = None
+    number: str | None = None
 
     def __post_init__(self) -> None:
+        if self.number is not None:
+            if not isinstance(self.number, str) or not re.fullmatch(r"[0-9]+", self.number):
+                raise ValueError("Expected a numeric scenario number")
+            self.number = self.number.zfill(2)
         if self.guidance is not None and not isinstance(self.guidance, ScenarioGuidance):
             raise ValueError("Expected ScenarioGuidance")
         if not SCENARIO_ID_RE.match(self.id):
@@ -160,6 +165,7 @@ class Scenario:
     def to_summary(self, status: ScenarioStatus, reason: str | None) -> dict[str, Any]:
         return {
             "id": self.id,
+            **({"number": self.number} if self.number is not None else {}),
             "title": self.title,
             "human_value": self.human_value,
             "status": status,

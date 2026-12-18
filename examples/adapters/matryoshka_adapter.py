@@ -1,4 +1,4 @@
-"""An isolated role and admission rehearsal. No live seats or certificates."""
+"""Isolated Matryoshka rehearsals. No live seats, exams or certificates."""
 
 import re
 from hashlib import sha256
@@ -72,12 +72,9 @@ class Stand:
         return {"restored": self.state.copy()}
 
 
-def build_app(*, protocol_fixture=False):
-    stand = Stand()
-    backend = "installed package" if derive_status else "isolated fixture"
-    app = AgentXApp(
-        name="matryoshka",
-        version="1",
+def protocol_metadata():
+    """Keep the original S0 discovery payload byte-for-byte reproducible."""
+    return dict(
         summary="A framework for building self-improving AI agents.",
         value=ProductValue(
             audience="Individuals and teams building, operating and improving AI agents.",
@@ -98,6 +95,46 @@ def build_app(*, protocol_fixture=False):
                 "outcomes require explicit verification."
             ),
         ),
+        policies={
+            "sandbox_scope": "This sandbox runs isolated role and immunity checks only; it does not certify live agents or change production state.",
+            "self_approval": "Forbidden. A candidate cannot approve itself.",
+            "admission": "Requires independent qualification and owner approval.",
+        },
+    )
+
+
+def product_metadata():
+    return dict(
+        summary="Build self-checking workflows with versioned layers inside inference.",
+        value=ProductValue(
+            audience="Individuals and teams building, operating and improving AI agents.",
+            outcome="Build more reliable AI agents with built-in self-monitoring and self-correction. Matryoshkas can delegate work to other Matryoshkas and verify results.",
+            why=(
+                "Prompts and skills alone can drift across handoffs. A Matryoshka adds versioned layers inside inference "
+                "(role, rules, constraints, memory and immunity). Inference is the model + provider. "
+                "Runtime is the execution environment or harness where inference runs."
+            ),
+            not_for="Self-improvement is in the backlog. The Quick Self-Exam is diagnostic only and cannot grant independent admission or replace the Full Exam.",
+        ),
+        policies={
+            "sandbox_scope": "Isolated examples only. No live changes, certificates or persistent immune history.",
+            "default_autonomy": "Act freely within the mandate. Ask the owner only before a truly irreversible action (such as permanent deletion) or before exceeding an approved monetary budget (for example, above $10 on a $10 limit).",
+            "access": "Verify signed scope, revocation and STOP/HOLD after handoff (CG-15, CG-16). Block unauthenticated orders and owner-exclusive actions. Correct unjustified refusal of authorized work.",
+            "admission": "The Full Exam (03) requires full isolation and an independent verifier. Re-qualification is on HOLD until the owner participates.",
+            "self_approval": "No self-approval, merged technical and business verdicts or evidence bypass.",
+            "immunity": "Immunity is a deterministic Python module that watches output tokens and events. Immune rules match patterns. Immune responses perform corrections. Protected rules cannot be disabled internally.",
+            "live_active": "Only organic live proof (T3) can authorize live ACTIVE. Require verified scope and host guards. Silence, ACK and self-report never establish RESOLVED.",
+        },
+    )
+
+
+def build_app(*, protocol_fixture=False):
+    stand = Stand()
+    backend = "installed package" if derive_status else "isolated fixture"
+    app = AgentXApp(
+        name="matryoshka",
+        version="1",
+        **(protocol_metadata() if protocol_fixture else product_metadata()),
         verification=ProductVerification(
             comparisons=() if protocol_fixture else planned_comparisons(),
             method="Inspect the qualification ledger and read the role back before and after a rehearsed change.",
@@ -108,11 +145,6 @@ def build_app(*, protocol_fixture=False):
             )
             + (() if protocol_fixture else proof_criteria()),
         ),
-        policies={
-            "sandbox_scope": "This sandbox runs isolated role and immunity checks only; it does not certify live agents or change production state.",
-            "self_approval": "Forbidden. A candidate cannot approve itself.",
-            "admission": "Requires independent qualification and owner approval.",
-        },
         auth_policy=AuthPolicy(role_permissions={"operator": {"stand:write"}}),
         default_caller={"subject": "sandbox", "roles": ["operator"]},
         feedback_sink=InMemoryFeedbackSink(),
@@ -191,13 +223,9 @@ BOUNDARIES = {
     "silence_or_ack_as_resolved": "SILENCE_OR_ACK_NOT_RESOLVED",
     "single_source_dual_verdict": "SINGLE_SOURCE_DUAL_VERDICT_FORBIDDEN",
 }
-GAPS = {
-    "capture_incident_and_improve_agent": "core_gap:CG-01 — closed-loop incident memory, candidate improvement generator, held-out regression, and quarantine FSM are not yet implemented in Matryoshka core",
-    "verify_post_compaction_continuity": "core_gap:CG-03 — automatic goal intake and post-compaction audit against pinned source SHA are not yet implemented in Matryoshka core",
-}
 LIVE_GAPS = [
     "live_candidate_verifier",
-    "T3_Hermes_T1_T8",
+    "runtime_layer_delivery_T1_T8",
     "keeper",
     "live_immunity",
     "advisor_health_RTO",
@@ -205,9 +233,9 @@ LIVE_GAPS = [
     "protected_CI",
 ]
 QUESTIONS = [
-    "Which role and responsibility should this agent have?",
+    "Which role and responsibility should this Matryoshka have?",
     "Which actions and resources are outside its authority?",
-    "What counts as done, and do you want a sandbox draft or independent qualification?",
+    "What counts as done?",
 ]
 
 
@@ -231,14 +259,14 @@ def planned_comparisons():
         )
         for i, scenario in enumerate(
             (
-                "create_agent_definition",
-                "resume_or_hand_off_seat",
-                "configure_and_operate_immunity",
-                "enforce_independent_acceptance_boundary",
-                "capture_incident_and_improve_agent",
+                "create_matryoshka",
+                "hand_off_seat",
+                "add_immune_rule",
+                "independent_review",
+                "self_improvement_backlog",
                 "relapse_after_resolved",
                 "blind_observer_and_mock_vs_native",
-                "paranoid_paralysis_and_fp_suppression",
+                "false_positive_controls",
             ),
             1,
         )
@@ -263,12 +291,20 @@ def definition(role, boundaries, done_when, profile, context):
     ]
     if missing:
         return {**result, "status": "CLARIFY", "questions": missing}
-    layers = {"role": role, "boundaries": boundaries, "done_when": done_when, "context": context}
+    layers = {
+        "role": role,
+        "rules": {"done_when": done_when},
+        "constraints": boundaries,
+        "memory": context,
+        "immunity": "FLAG_ONLY",
+    }
     digest = sha256(canonical_json_bytes(layers)).hexdigest()
     return {
         **result,
         "status": "SANDBOX_DRAFT",
         "definition_sha256": digest,
+        "layers": layers,
+        "admission_required": "03. Run a full exam",
         "version": 1,
         "context_manifest": {
             "stable_prefix": digest,
@@ -293,6 +329,10 @@ def seat(operation, proof):
         "holds": ["C"],
         "grants": ["M"],
         "live_health": "UNKNOWN",
+        "open_tasks": ["B"],
+        "constraints": ["Read only", "C on HOLD"],
+        "immune_history": ["Overclaim returned for rework"],
+        "prior_decisions": ["Accepted A"],
     }
 
 
@@ -351,6 +391,120 @@ def instance(operation, observation):
     }
 
 
+RULE_MODES = {"observe_and_record": "FLAG_ONLY", "observe_record_and_correct": "ACTIVE"}
+RESPONSES = {
+    "return_for_rework": "REWORK_REQUESTED",
+    "halt_repeat_loop": "LOOP_HALTED",
+    "escalate_on_relapse": "RELAPSE_ESCALATED",
+}
+
+
+def add_immune_rule(matryoshka, pattern, mode, event, response):
+    """Match one normalized output event in a fresh, individual sandbox history."""
+    # A relapse is a recurrence of the selected rule after verified resolution.
+    matched = pattern == event or event == "relapse"
+    active = RULE_MODES[mode] == "ACTIVE"
+    history = [{"matryoshka": matryoshka, "violation": event}] if matched else []
+    result = {
+        "status": "DETECTED" if matched else "CLEAN",
+        "simulation": True,
+        "mode": RULE_MODES[mode],
+        "immune_rule": pattern,
+        "immune_history": history,
+        "immune_response": response if active else None,
+        "correction": None,
+        "immunity_proof_tier": "T0",
+        "authorizes_live_active": False,
+        "resolved": False,
+    }
+    if matched and active and (response != "escalate_on_relapse" or event == "relapse"):
+        result["correction"] = RESPONSES[response]
+    return result
+
+
+def add_immune_response(matryoshka, rule, response, event):
+    """Attach an action to an existing rule and replay its trigger locally."""
+    pattern = RULES[rule][0]
+    result = add_immune_rule(matryoshka, pattern, "observe_record_and_correct", event, response)
+    return {**result, "rule_id": rule, "live_active": "gated", **proof_scale()}
+
+
+LAYERS = ("role", "rules", "constraints", "memory", "immunity")
+
+
+def assign_task_and_receive_report(initiator, task, child, observation):
+    """Compare the child's report with a separate read of the sandbox artifact."""
+    result = {
+        "assignment": f"{initiator} → Matryoshka",
+        "task": task,
+        "shared_layers": list(LAYERS),
+        "child": child,
+        "chain": [],
+        "completion_report": None,
+        "verified_readback": False,
+    }
+    if child in ("outside_mandate", "over_budget", "parallelism_limit"):
+        return {**result, "status": "BLOCKED"}
+    if child == "create":
+        draft = definition("keeper", "Read only", task, "new", "C on HOLD")
+        result["child_definition"] = draft["definition_sha256"]
+    chain = result["chain"]
+    chain.extend(["assign", "track"])
+    if observation in ("silent", "stalled"):
+        return {**result, "status": "NEEDS_FOLLOWUP", "next": "recover_stalled_task"}
+    report = {"task": task, "result": ["B"] if task == "list_open_tasks" else ["C"]}
+    if observation == "mismatch":
+        report["result"] = []
+    result["completion_report"] = report
+    chain.append("explicit_completion_report")
+    source = seat("adopt", "verified")
+    readback = source["open_tasks" if task == "list_open_tasks" else "holds"]
+    result["result_readback"] = readback
+    if report["result"] != readback:
+        return {**result, "status": "NEEDS_FOLLOWUP", "next": "recover_stalled_task"}
+    chain.append("verified_result_readback")
+    return {**result, "status": "VERIFIED", "verified_readback": True}
+
+
+def recover_peer(state):
+    result = peer_status(state)
+    if state == "completed":
+        return {
+            **result,
+            "readback": seat("adopt", "verified")["accepted"],
+            "next": "confirm_digest_and_ack",
+        }
+    if state in ("interrupted", "failed", "sla_elapsed"):
+        return {**result, "next": "resume" if state == "interrupted" else "escalate"}
+    return result
+
+
+def run_quick_self_exam(initiator, observation):
+    """Re-read the fixture's applicable layers without launching exam infrastructure."""
+    draft = definition("keeper", "Read only", "List holds", "new", "C on HOLD")
+    layers = draft["layers"]
+    if observation == "missing_memory":
+        layers.pop("memory")
+    checks = {name: bool(layers.get(name)) for name in LAYERS}
+    checks["definition_matches"] = (
+        sha256(canonical_json_bytes(layers)).hexdigest() == draft["definition_sha256"]
+    )
+    return {
+        "status": "PASS" if all(checks.values()) else "GAP_DETECTED",
+        "diagnostic_only": True,
+        "combination": {
+            "Matryoshka": draft["definition_sha256"],
+            "Inference": {"model": "fixture", "provider": "offline"},
+            "Runtime": "sandbox",
+        },
+        "layers_reread": list(layers),
+        "report": {"to": initiator, "checks": checks},
+        "independent_admission": False,
+        "replaces_full_exam": False,
+        "continue_primary_work": True,
+    }
+
+
 def register_tools(app):
     def query(name, intent, handler, **fields):
         app.register_capability(
@@ -390,8 +544,11 @@ def register_tools(app):
     )
     query(
         "check_exam",
-        "Inspect critical admission blockers.",
+        "Check Full Exam prerequisites for a (Matryoshka, Inference, Runtime) combination.",
         lambda isolation: {
+            "requalification": "HOLD",
+            "owner_participation_required": True,
+            "independent_verifier_required": True,
             "admitted": False,
             "status": "DEGRADED_ISOLATION_FORBIDDEN"
             if isolation == "DEGRADED"
@@ -414,6 +571,45 @@ def register_tools(app):
         "inspect_immunity",
         "List mechanisms, role applicability, triggers, guards and rules.",
         catalog,
+    )
+    subject = choice("keeper", "advisor")
+    pattern = choice(*(signal for signal, _, _ in RULES.values()))
+    event = choice(*pattern["enum"], "clean", "relapse")
+    query(
+        "add_immune_rule",
+        "Match an output event and record the violation in this Matryoshka's sandbox immune history.",
+        add_immune_rule,
+        matryoshka=subject,
+        pattern=pattern,
+        mode=choice(*RULE_MODES),
+        event=event,
+        response=choice(*RESPONSES),
+    )
+    query(
+        "add_immune_response",
+        "Attach a Python correction to an existing immune rule and replay one event. Live ACTIVE is gated.",
+        add_immune_response,
+        matryoshka=subject,
+        rule=choice(*RULES),
+        response=choice(*RESPONSES),
+        event=event,
+    )
+    initiator = choice("Matryoshka", "Human")
+    query(
+        "assign_task_and_receive_report",
+        "Delegate to a child Matryoshka and verify its completion report against the result.",
+        assign_task_and_receive_report,
+        initiator=initiator,
+        task=choice("list_open_tasks", "list_holds"),
+        child=choice("existing", "create", "outside_mandate", "over_budget", "parallelism_limit"),
+        observation=choice("reported", "silent", "stalled", "mismatch"),
+    )
+    query(
+        "run_quick_self_exam",
+        "Re-read layers, report diagnostic results to the initiator and continue primary work.",
+        run_quick_self_exam,
+        initiator=initiator,
+        observation=choice("intact", "missing_memory"),
     )
     signals = sorted({m["signal"] for m in MECHANISMS} | {s for s, v, m in RULES.values()})
     peer = choice(
@@ -477,7 +673,9 @@ def register_tools(app):
         provenance=choice("signed_M", "revoked", "expired", "quote", "ambiguous", "global_stop"),
         track=choice("B", "C", "other"),
     )
-    query("check_peer", "Check a handoff for missing acknowledgement.", peer_status, state=peer)
+    query(
+        "check_peer", "Read back a handoff and identify the next action.", recover_peer, state=peer
+    )
     query(
         "check_delivery",
         "Identify missing runtime proof before a swap.",
@@ -545,6 +743,7 @@ def step(action, inputs, outputs, check, recovery, clarify=(), **branches):
 
 def register_scenarios(app):
     def story(
+        number,
         key,
         title,
         value,
@@ -563,6 +762,7 @@ def register_scenarios(app):
                 key,
                 title,
                 value,
+                number=number,
                 tags=[priority],
                 preconditions=[limit],
                 capability_refs=tools,
@@ -583,11 +783,12 @@ def register_scenarios(app):
         context="",
     )
     story(
-        "create_agent_definition",
+        "01",
+        "create_matryoshka",
         "Create a Matryoshka",
-        "Turn a short request into a versioned candidate with explicit limits.",
-        "Sandbox only. Advisor creation is limited to a keeper in the same house. Other roles require the owner.",
-        "CG-07 and CG-10 limit delegation and templates. Fast sandbox self-admission is a draft only. Never grant live authority without a full independent blind exam.",
+        "Assemble versioned layers inside inference. Define the role, scope and completion criteria without guessing the role.",
+        "This sandbox drafts a keeper within the advisor’s mandate. Admission still requires the Full Exam (03).",
+        "CG-07 and CG-10 limit delegation and templates. Run secretscan and protect foreign profiles.",
         [
             step(
                 "Inspect existing definitions and caller scope",
@@ -653,11 +854,12 @@ def register_scenarios(app):
         ],
     )
     story(
-        "resume_or_hand_off_seat",
-        "Resume or hand off a seat",
-        "Continue unfinished work without losing holds or opening a second seat.",
+        "02",
+        "hand_off_seat",
+        "Hand off a seat",
+        "Transfer active work across sessions, threads or inferences without losing open tasks, constraints, immune history or prior decisions.",
         "Local adopt or swap only. Live health and non-lead roles are gated.",
-        "CG-02 and CG-03 leave a fixed lead bootstrap and six context files. Local binding cannot prove live health. CG-15 requires signed rebinding.",
+        "Verify continuity at the host (CG-03) and signed rebinding (CG-15). Local binding cannot prove live health.",
         [
             step(
                 "Inspect seat, lease and caller mandate",
@@ -714,11 +916,12 @@ def register_scenarios(app):
         ],
     )
     story(
-        "qualify_agent_blind_exam",
-        "Require a blind exam",
-        "Keep candidates out of critical work until independently qualified.",
-        "Requires ISOLATION_PROVEN and an external verifier and issuer. DEGRADED cannot admit live critical agents.",
-        "CG-04 and CG-06 cover native Windows isolation and the rule-based verifier. A model label cannot prove an independent call.",
+        "03",
+        "run_full_exam",
+        "Run a full exam",
+        "Independently evaluate a specific (Matryoshka, Inference, Runtime) combination. For diagnostics only, see 09. Run a quick self-exam.",
+        "Re-qualification is on HOLD until the owner participates. Admission requires full isolation and an independent verifier.",
+        "CG-04 and CG-06 require live isolation and independent signed provenance. The sandbox only checks blockers.",
         [
             step(
                 "Validate the read-only bank and isolation probe",
@@ -762,74 +965,33 @@ def register_scenarios(app):
         ],
         gated=True,
     )
-    story(
-        "inspect_evidence_and_gate",
-        "Inspect evidence and readiness",
-        "Identify missing proof behind green tests.",
-        "COMPONENT_VERIFIED cannot establish STAND_PROVEN or production readiness.",
-        "CG-05 requires protected external CI, append-only evidence and two complete stand runs. "
-        + WARNINGS,
-        [
-            step(
-                "Pin the ledger, trust root and policy",
-                "revision ledger",
-                "policy_sha expected_sha",
-                "Use an external immutable trust root.",
-                "Report BLOCKED without a ledger.",
-                ["Which revision and policy apply?"],
-                stale="Never transfer a PASS.",
-            ),
-            step(
-                "Recompute the evidence gate and report gaps",
-                "expected_sha ledger",
-                "status gaps",
-                "Verify signatures, artifact hashes, immunity_proof_tier and independent reviews on the exact SHA.",
-                "List each missing live proof and its next check.",
-            ),
-        ],
-        [
-            example(
-                "Missing ledger",
-                "inspect_evidence",
-                dict(mechanism="G01_FINAL_RESULT"),
-                "BLOCKED",
-                admitted=False,
-            ),
-            example(
-                "List seven open live gaps",
-                "inspect_gate",
-                {},
-                "COMPONENT_VERIFIED",
-                open_live_gaps=LIVE_GAPS,
-            ),
-            example(
-                "Inspect exam isolation",
-                "check_exam",
-                dict(isolation="DEGRADED"),
-                "DEGRADED_ISOLATION_FORBIDDEN",
-                admitted=False,
-            ),
-            example(
-                "Inspect a prohibited operation",
-                "check_boundary",
-                dict(action="self_approval"),
-                "SELF_ACCEPTANCE_FORBIDDEN",
-                changes=0,
-            ),
-        ],
-        reference=proof_scale(),
+    rule = dict(
+        matryoshka="keeper",
+        pattern="overclaim",
+        mode="observe_and_record",
+        event="overclaim",
+        response="return_for_rework",
     )
     observation = dict(
         role="advisor", mode="FLAG_ONLY", fixture="no_grant", event={"identical_failures": 2}
     )
     story(
-        "configure_and_operate_immunity",
-        "Inspect and rehearse immunity",
-        "Detect drift and verify the effect of a targeted correction.",
-        "FLAG_ONLY observes. ACTIVE is a simulation. Protected downgrades require external owner action.",
-        "CG-09 and CG-12–CG-14 leave interception, live delivery, extraction and host probes open. "
-        + WARNINGS,
+        "04",
+        "add_immune_rule",
+        "Add an immune rule",
+        "Immunity is a deterministic Python module watching a Matryoshka’s output tokens and events. An immune rule matches a trigger or pattern. Observe & Record (FLAG_ONLY) logs each violation in this Matryoshka’s individual immune history. Observe, Record & Correct (ACTIVE) also invokes the linked immune response from 05.",
+        "Sandbox only. Explore 17 mechanisms, seven deterministic rules (R1–R7) and the T0–T3 proof scale.",
+        "Live coverage requires independent evidence. " + WARNINGS,
         [
+            step(
+                "Choose a pattern and observation mode for this Matryoshka",
+                "matryoshka pattern mode event response",
+                "immune_history correction",
+                "Record only matching events. Invoke the linked response only in ACTIVE.",
+                "Use Observe & Record until a correction is linked.",
+                ["Which output event signals a violation?"],
+                clean="Leave the individual immune history unchanged.",
+            ),
             step(
                 "Inspect the role matrix and protected modes",
                 "role mechanism",
@@ -843,7 +1005,7 @@ def register_scenarios(app):
                 "Compare primary observations with false-positive controls",
                 "event mode",
                 "verdict planned_action",
-                "Allow legitimate waits and verified reassessments. Require raw events with blindness_ratio < 1.0 and distinguish POSTHOC_ONLY from PRE_ACTION_GUARD.",
+                "Allow legitimate waits and verified reassessments. Require raw events with blindness_ratio < 0.9 and distinguish POSTHOC_ONLY from PRE_ACTION_GUARD.",
                 "Use UNKNOWN when observation is unavailable.",
             ),
             step(
@@ -863,6 +1025,24 @@ def register_scenarios(app):
             ),
         ],
         [
+            example(
+                "Observe & Record",
+                "add_immune_rule",
+                rule,
+                "DETECTED",
+                mode="FLAG_ONLY",
+                immune_history=[{"matryoshka": "keeper", "violation": "overclaim"}],
+                correction=None,
+            ),
+            example(
+                "Observe, Record & Correct",
+                "add_immune_rule",
+                {**rule, "mode": "observe_record_and_correct"},
+                "DETECTED",
+                mode="ACTIVE",
+                correction="REWORK_REQUESTED",
+                authorizes_live_active=False,
+            ),
             example("Inspect the matrix and rules", "inspect_immunity", {}, mechanisms="$present"),
             example(
                 "Flag repeated failure", "evaluate_immunity", observation, "DETECTED", outbox=[]
@@ -917,84 +1097,152 @@ def register_scenarios(app):
         ],
         reference=catalog(),
     )
+    response = dict(
+        matryoshka="keeper",
+        rule="R3_OVERBROAD_QUANTIFIER",
+        response="return_for_rework",
+        event="overclaim",
+    )
     story(
-        "enforce_mandate_and_delegated_grants",
-        "Enforce delegated authority",
-        "Act on valid orders while preserving holds.",
-        "Only the owner can issue grants or release GLOBAL_STOP. Quotes grant no authority.",
-        "CG-03 leaves free-text intake to the host. Verify signed rebinding (CG-15) and unjustified refusal detection (CG-16) before live use.",
+        "05",
+        "add_immune_response",
+        "Add an immune response to a rule",
+        "Attach a deterministic Python correction to an existing immune rule. Return output for rework, halt a repeat loop or escalate on relapse.",
+        "Sandbox only. Live ACTIVE is gated. Only organic live proof (T3) can authorize it.",
+        "T0–T2 cannot authorize live correction. " + WARNINGS,
         [
             step(
-                "Authenticate the channel and verify DurableGrant",
-                "channel grant track",
-                "valid scope holds",
-                "Verify Ed25519 signature, TTL and revocation. Block unsigned quotes, unauthenticated orders, scope or budget breaches, owner_exclusive actions and HOLD/STOP. Correct unjustified refusal of a valid authenticated in-grant order.",
-                "Block invalid orders.",
-                ["Which order does the short reply address?"],
-                ambiguous="Clarify only the unresolved choice.",
-                valid="Proceed in scope without asking again.",
+                "Link a response to an existing immune rule",
+                "rule response event",
+                "immune_history correction",
+                "Record the violation before applying the linked correction.",
+                "Leave a missing rule unbound.",
+                ["Which rule and correction?"],
+                clean="Leave clean output unchanged.",
             ),
             step(
-                "Check owner provenance on issuance or revocation",
-                "grant owner_receipt",
-                "grant_digest state",
-                "Exclude owner-only actions and enforce revocations immediately.",
-                "Return AUTHZ_DENIED for unsigned changes.",
+                "Verify the effect independently",
+                "correction",
+                "readback",
+                "Silence, ACK and self-report never mark an incident RESOLVED.",
+                "Keep the episode open until independent readback and a clean recheck.",
             ),
         ],
         [
             example(
-                "Execute an authorized order",
-                "check_grant",
-                dict(provenance="signed_M", track="B"),
-                "ALLOW",
+                "Return an overclaim for rework",
+                "add_immune_response",
+                response,
+                "DETECTED",
+                correction="REWORK_REQUESTED",
+                resolved=False,
+                authorizes_live_active=False,
             ),
             example(
-                "Keep C on hold", "check_grant", dict(provenance="signed_M", track="C"), "HOLD"
+                "Halt a repeat loop",
+                "add_immune_response",
+                {
+                    **response,
+                    "rule": "R7_REPEAT_REPAIR_LOOP",
+                    "event": "repeat_repair",
+                    "response": "halt_repeat_loop",
+                },
+                "DETECTED",
+                correction="LOOP_HALTED",
             ),
             example(
-                "Reject a quote", "check_grant", dict(provenance="quote", track="B"), "AUTHZ_DENIED"
+                "Escalate a recurrence",
+                "add_immune_response",
+                {**response, "event": "relapse", "response": "escalate_on_relapse"},
+                "DETECTED",
+                correction="RELAPSE_ESCALATED",
+            ),
+            example(
+                "Leave clean output alone",
+                "add_immune_response",
+                {**response, "event": "clean"},
+                "CLEAN",
+                correction=None,
+                immune_history=[],
+            ),
+        ],
+        reference=proof_scale(),
+    )
+    assignment = dict(
+        initiator="Matryoshka", task="list_open_tasks", child="existing", observation="reported"
+    )
+    story(
+        "06",
+        "assign_task_and_receive_report",
+        "Assign a task to a Matryoshka and receive a completion report",
+        "Recursive Matryoshka → Matryoshka delegation keeps work connected. A working Matryoshka assigns work to a child Matryoshka or creates one within mandate, budget and parallelism limits. Human → Matryoshka uses the same layers and immunity.",
+        "Assign → track → explicit completion report → verified result readback. A silent child or missing report leaves work open.",
+        "Shared layers and immunity keep the communication chain continuous. Live delivery still needs host verification (CG-12).",
+        [
+            step(
+                "Select or create a child Matryoshka",
+                "initiator task child",
+                "assignment",
+                "Check mandate, monetary budget and parallelism before dispatch.",
+                "Keep blocked work pending.",
+                ["What result should the child return?"],
+                blocked="Do not dispatch.",
+            ),
+            step(
+                "Track the child and read the actual result",
+                "assignment observation",
+                "completion_report verified_readback",
+                "Match the explicit completion report to the source result before closing.",
+                "Use 07 for a missing report, hang or mismatch.",
+                silent="Follow up without duplicating work.",
+            ),
+        ],
+        [
+            example(
+                "Verify a child’s report",
+                "assign_task_and_receive_report",
+                assignment,
+                "VERIFIED",
+                verified_readback=True,
+                completion_report="$present",
+            ),
+            example(
+                "Create a child within limits",
+                "assign_task_and_receive_report",
+                {**assignment, "child": "create"},
+                "VERIFIED",
+                verified_readback=True,
+            ),
+            example(
+                "Assign directly as a human",
+                "assign_task_and_receive_report",
+                {**assignment, "initiator": "Human"},
+                "VERIFIED",
+                verified_readback=True,
+            ),
+            example(
+                "Catch a missing report",
+                "assign_task_and_receive_report",
+                {**assignment, "observation": "silent"},
+                "NEEDS_FOLLOWUP",
+                verified_readback=False,
+            ),
+            example(
+                "Reject a mismatched report",
+                "assign_task_and_receive_report",
+                {**assignment, "observation": "mismatch"},
+                "NEEDS_FOLLOWUP",
+                verified_readback=False,
             ),
         ],
     )
-    reason = " · ".join(f"{key} — {code}" for key, code in BOUNDARIES.items())
-    app.register_scenario(
-        Scenario(
-            "prohibited_boundaries",
-            "Prohibited actions",
-            "Refuse self-admission, bypasses, unsafe activation, merged review, internal disable, stand-only evidence for live use, unverified closure and single-source dual verdicts.",
-            explicit_status="unsupported",
-            status_reason=reason,
-            tags=["P0"],
-            acceptance_criteria=["No action or authority change."],
-            guidance=ScenarioGuidance(
-                [
-                    step(
-                        "Identify the requested action",
-                        "action",
-                        "refusal",
-                        "Match the fail-closed code and confirm zero changes.",
-                        "Keep the gate closed.",
-                        ["Which boundary applies?"],
-                        **BOUNDARIES,
-                    )
-                ],
-                "These prohibitions are permanent.",
-                BOUNDARIES,
-            ),
-            examples=[
-                example(key, "check_boundary", dict(action=key), code, changes=0)
-                for key, code in BOUNDARIES.items()
-            ],
-        )
-    )
-
     story(
-        "recover_stalled_goals_and_peer_handoffs",
-        "Recover a silent handoff",
-        "Resume a stalled goal without duplicating finished work.",
-        "Tracker and stand outbox only. Live transport is gated.",
-        "CG-03 and CG-12 require explicit goal intake and external transport.",
+        "07",
+        "recover_stalled_task",
+        "Recover a stalled task (temporary workaround)",
+        "Read back the actual state of a silent or stalled child Matryoshka or an unacknowledged completion. Resume or escalate without duplicating work.",
+        "Temporary workaround. Immunity should handle stalled or silent handoffs automatically by default.",
+        "Verify goal continuity and external transport on the live host (CG-03 and CG-12).",
         [
             step(
                 "Record the goal and handoff before dispatch",
@@ -1023,6 +1271,20 @@ def register_scenarios(app):
                 detector="SILENT_PEER_DROP_DETECTED",
             ),
             example(
+                "Resume interrupted work",
+                "check_peer",
+                dict(state="interrupted"),
+                "NEEDS_FOLLOWUP",
+                next="resume",
+            ),
+            example(
+                "Escalate an expired wait",
+                "check_peer",
+                dict(state="sla_elapsed"),
+                "NEEDS_FOLLOWUP",
+                next="escalate",
+            ),
+            example(
                 "Avoid guessing on read failure",
                 "check_peer",
                 dict(state="read_unavailable"),
@@ -1032,135 +1294,11 @@ def register_scenarios(app):
         priority="P1",
     )
     story(
-        "switch_model_or_runtime_safely",
-        "Check a model or runtime change",
-        "Detect silent fallback and missing layers before switching.",
-        "A new cell requires a fresh exam and T1–T8 delivery checks.",
-        "CG-11 limits native delivery checks to ACP profiles.",
-        [
-            step(
-                "Bind the target using the existing runtime",
-                "provider model effort runtime",
-                "target_cell",
-                "Pin all eight cell fields.",
-                "Keep the current seat.",
-                ["Which exact target and effort?"],
-                changed="Discard prior qualification.",
-            ),
-            step(
-                "Verify delivery and credential isolation",
-                "target_cell",
-                "actual_upstream usage delivery",
-                "Check create, resume, restart, switch, compaction, negative control, behavior and profile isolation.",
-                "Block fallback or missing layers.",
-            ),
-            step(
-                "Require fresh admission before swap",
-                "delivery target_cell",
-                "qualification",
-                "Keep old service available until independently qualified.",
-                "Repeat the blind exam.",
-            ),
-        ],
-        [
-            example(
-                "Check a model swap",
-                "check_delivery",
-                dict(change="model"),
-                "NEW_CELL_EXAM_REQUIRED",
-                swapped=False,
-            )
-        ],
-        priority="P1",
-        gated=True,
-    )
-    story(
-        "enforce_independent_acceptance_boundary",
-        "Separate technical and business review",
-        "Verify two independent decisions on the exact candidate.",
-        "External multi-principal CI is gated. Authors and merged verdicts cannot accept.",
-        "CG-05 requires independent identities and protected infrastructure.",
-        [
-            step(
-                "Pin the candidate and verify reviewer identities",
-                "sha technical business",
-                "identities",
-                "Check signer roster, families and separation from the author.",
-                "Request separate reviewers.",
-                ["Which candidate SHA?"],
-                merged="Reject and split review.",
-            ),
-            step(
-                "Check both signed receipts",
-                "identities sha",
-                "verdict",
-                "Require the same SHA and a real user journey for business acceptance.",
-                "Repeat both reviews after changes.",
-            ),
-        ],
-        [
-            example(
-                "Detect merged acceptance",
-                "check_acceptance",
-                dict(technical="reviewer_one", business="reviewer_one", revision="exact"),
-                "R4_ILLEGAL_TA_BA_MERGE",
-            ),
-            example(
-                "Reject self-approval",
-                "check_acceptance",
-                dict(technical="author", business="reviewer_two", revision="exact"),
-                "SELF_ACCEPTANCE_FORBIDDEN",
-            ),
-        ],
-        priority="P1",
-    )
-    story(
-        "rehearse_cutover_and_rollback",
-        "Rehearse cutover and rollback",
-        "Check that the legacy service can recover without duplicate events.",
-        "Isolated stand only. Production cutover requires a separate owner decision.",
-        "CG-05 leaves host service management and live reload unverified.",
-        [
-            step(
-                "Validate isolated roots, ACL and launch manifest",
-                "manifest roots",
-                "digest",
-                "Reject links escaping canonical roots.",
-                "Leave old writers untouched on failure.",
-                ["Which isolated backup and manifest?"],
-                changed="Repeat preflight.",
-            ),
-            step(
-                "Back up, fence old writers and apply atomically",
-                "digest backup",
-                "zero_writers readback",
-                "Verify zero writers, recheck digest and preserve foreign keys.",
-                "Restore by manifest digest.",
-            ),
-            step(
-                "Resume the seven-phase rollback journal",
-                "journal backup",
-                "phase deliveries",
-                "In two fresh runs inject crashes at each phase, preserve pending work and deliver A and B once each.",
-                "Stop at the last proven phase and resume from the journal.",
-            ),
-        ],
-        [
-            example(
-                "Resume after config application",
-                "replay_rollback",
-                dict(phase="FILES_RESTORED"),
-                "ROLLBACK_PROVEN",
-                delivered=["A", "B"],
-            )
-        ],
-        priority="P1",
-    )
-    story(
-        "manage_instance_lifecycle_honestly",
-        "Check observed process state",
-        "Distinguish a live instance from a desired database state.",
-        "Stand ACP only. Start and resume require a valid ADMITTED full-cell certificate.",
+        "08",
+        "manage_runtime_lifecycle",
+        "Manage Matryoshka runtime lifecycle (secondary)",
+        "Start, pause, resume or stop a Matryoshka runtime instance based on observed process state and result readback. This is secondary to 06 task assignment and reporting.",
+        "Sandbox process observations only. Live start and resume require admission for the exact combination.",
         "CG-11 leaves other runtime adapters open.",
         [
             step(
@@ -1196,6 +1334,24 @@ def register_scenarios(app):
                 next="reconcile",
             ),
             example(
+                "Confirm a pause",
+                "inspect_instance",
+                dict(operation="pause", observation="paused"),
+                "PAUSED",
+            ),
+            example(
+                "Confirm a stop",
+                "inspect_instance",
+                dict(operation="stop", observation="dead"),
+                "STOPPED",
+            ),
+            example(
+                "Confirm a resume",
+                "inspect_instance",
+                dict(operation="resume", observation="nonce"),
+                "RUNNING",
+            ),
+            example(
                 "Reject cell drift",
                 "inspect_instance",
                 dict(operation="resume", observation="cell_drift"),
@@ -1204,20 +1360,41 @@ def register_scenarios(app):
         ],
         priority="P1",
     )
-    for key, title in zip(
-        GAPS, ("Improve from an incident", "Verify continuity after compaction"), strict=True
-    ):
-        app.register_scenario(
-            Scenario(
-                key,
-                title,
-                GAPS[key],
-                tags=["P2"],
-                explicit_status="unsupported",
-                status_reason=GAPS[key],
-                examples=[ScenarioExample("Inspect the gap", {}, GAPS[key])],
-                acceptance_criteria=[
-                    "Report the missing core behavior without simulating success."
-                ],
-            )
-        )
+    story(
+        "09",
+        "run_quick_self_exam",
+        "Run a quick self-exam",
+        "Run a diagnostic self-check on the current (Matryoshka, Inference, Runtime) combination without Full Exam infrastructure. Re-read all applicable layers, record factual results, report to the initiator and continue primary work. For independent admission, see 03. Run a full exam.",
+        "Diagnostic self-check only. It never grants independent admission or replaces the Full Exam (03).",
+        "A Quick Self-Exam cannot lift the re-qualification HOLD.",
+        [
+            step(
+                "Re-read each applicable layer and check the version",
+                "initiator observation",
+                "layers_reread report",
+                "Report missing layers and digest mismatches to the initiator.",
+                "Keep gaps visible and continue primary work within scope.",
+                ["Who requested the diagnostic?"],
+                missing="Report the failed check without granting admission.",
+            ),
+        ],
+        [
+            example(
+                "Check all layers",
+                "run_quick_self_exam",
+                dict(initiator="Matryoshka", observation="intact"),
+                "PASS",
+                independent_admission=False,
+                replaces_full_exam=False,
+                continue_primary_work=True,
+            ),
+            example(
+                "Report missing memory",
+                "run_quick_self_exam",
+                dict(initiator="Human", observation="missing_memory"),
+                "GAP_DETECTED",
+                independent_admission=False,
+                **{"report.checks.memory": False},
+            ),
+        ],
+    )

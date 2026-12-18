@@ -9,7 +9,7 @@ from benchmarks import s0_harness
 from playground.discovery import ROOT, Probe, discover
 from playground.runner import check_fields
 
-from examples.adapters.matryoshka_adapter import BOUNDARIES, GAPS, build_app
+from examples.adapters.matryoshka_adapter import BOUNDARIES, build_app
 from examples.adapters.matryoshka_immunity import CHAIN, MECHANISMS, ROLES, RULES, evaluate_event
 from sobol_agentx import EmpiricalComparison, ProductVerification, canonical_json_bytes
 from tests.scan_helpers import PUBLIC_PATTERNS
@@ -17,11 +17,13 @@ from tests.scan_helpers import PUBLIC_PATTERNS
 
 def test_full_contract_and_comparison_validation():
     app = build_app()
-    legacy = build_app(protocol_fixture=True)
-    assert (
-        app.value == legacy.value
-        and app.policies["sandbox_scope"] == legacy.policies["sandbox_scope"]
-    )
+    value = app.value
+    assert "Individuals and teams" in value.audience
+    assert "versioned layers inside inference" in value.why
+    assert "model + provider" in value.why and "execution environment" in value.why
+    assert "backlog" in value.not_for and "independent admission" in value.not_for
+    autonomy = app.policies["default_autonomy"]
+    assert all(term in autonomy for term in ("irreversible", "monetary budget", "$10"))
     index = app.build_capability_index()
     assert len(canonical_json_bytes(index)) <= 2048
     assert "comparisons" not in index["verification"]
@@ -62,24 +64,33 @@ def test_catalog_boundaries_and_previews():
     app = build_app()
     probe = Probe(app)
     scenarios = {s["id"]: s for s in discover(app)["scenarios"]}
-    assert len(scenarios) == 14
-    assert {k for k, v in scenarios.items() if v["status"] == "gated"} == {
-        "qualify_agent_blind_exam",
-        "switch_model_or_runtime_safely",
-    }
-    assert {k for k, v in scenarios.items() if v["status"] == "unsupported"} == {
-        "prohibited_boundaries",
-        *GAPS,
-    }
-    for key, reason in GAPS.items():
-        assert scenarios[key]["reason"] == reason
+    assert list(scenarios) == [
+        "create_matryoshka",
+        "hand_off_seat",
+        "run_full_exam",
+        "add_immune_rule",
+        "add_immune_response",
+        "assign_task_and_receive_report",
+        "recover_stalled_task",
+        "manage_runtime_lifecycle",
+        "run_quick_self_exam",
+    ]
+    assert [s["number"] for s in scenarios.values()] == [f"{i:02}" for i in range(1, 10)]
+    assert "blind exam" not in str(scenarios).lower()
+    for name in ("run_full_exam", "run_quick_self_exam"):
+        assert "(Matryoshka, Inference, Runtime)" in scenarios[name]["human_value"]
+    assert "HOLD" in scenarios["run_full_exam"]["reason"]
+    assert "temporary workaround" in scenarios["recover_stalled_task"]["title"]
+    assert "secondary" in scenarios["manage_runtime_lifecycle"]["title"]
     assert len(BOUNDARIES) == 8
     for name, code in BOUNDARIES.items():
-        assert name in scenarios["prohibited_boundaries"]["reason"]
-        assert code in scenarios["prohibited_boundaries"]["reason"]
+        assert probe.call("check_boundary", {"action": name})["data"] == {
+            "status": code,
+            "changes": 0,
+        }
     for key, story in scenarios.items():
-        if key in GAPS:
-            continue
+        assert story["status"] == ("gated" if key == "run_full_exam" else "supported")
+        assert story["tags"] == (["P1"] if story["number"] in ("07", "08") else ["P0"])
         guidance = story["guidance"]
         assert guidance["gap_policy"] and story["examples"]
         for field in ("inputs", "outputs", "clarify", "branches", "checks", "recovery"):
@@ -90,10 +101,76 @@ def test_catalog_boundaries_and_previews():
                 seed = ex["input"]
                 result = probe.call(seed["tool"], seed["arguments"])
                 assert all(c["passed"] for c in check_fields(result["data"], seed["checks"]))
-    assert (
-        len(scenarios["configure_and_operate_immunity"]["guidance"]["reference"]["mechanisms"])
-        == 17
+    assert len(scenarios["add_immune_rule"]["guidance"]["reference"]["mechanisms"]) == 17
+
+
+def test_immune_history_and_linked_correction():
+    probe = Probe(build_app())
+    args = dict(
+        matryoshka="keeper", pattern="overclaim", event="overclaim", response="return_for_rework"
     )
+    for mode, code, correction in [
+        ("observe_and_record", "FLAG_ONLY", None),
+        ("observe_record_and_correct", "ACTIVE", "REWORK_REQUESTED"),
+    ]:
+        result = probe.call("add_immune_rule", dict(args, mode=mode))["data"]
+        assert result["mode"] == code and result["correction"] == correction
+        assert result["immune_history"] == [{"matryoshka": "keeper", "violation": "overclaim"}]
+        assert not result["resolved"] and not result["authorizes_live_active"]
+        clean = probe.call("add_immune_rule", dict(args, mode=mode, event="clean"))["data"]
+        assert clean["immune_history"] == [] and clean["correction"] is None
+    del args["pattern"]
+    args["rule"] = "R3_OVERBROAD_QUANTIFIER"
+    response = probe.call("add_immune_response", args)["data"]
+    assert response["correction"] == "REWORK_REQUESTED"
+    assert response["live_active"] == "gated" and not response["authorizes_live_active"]
+    assert probe.call("add_immune_response", dict(args, rule="missing"))["ok"] is False
+
+
+def test_recursive_assignment_requires_report_and_source_readback():
+    probe = Probe(build_app())
+
+    def assign(**changes):
+        args = dict(
+            initiator="Matryoshka", task="list_holds", child="create", observation="reported"
+        )
+        return probe.call("assign_task_and_receive_report", {**args, **changes})["data"]
+
+    report = assign()
+    assert report == assign()
+    assert report["assignment"] == "Matryoshka → Matryoshka"
+    assert report["child_definition"] and "immunity" in report["shared_layers"]
+    assert report["chain"] == [
+        "assign",
+        "track",
+        "explicit_completion_report",
+        "verified_result_readback",
+    ]
+    assert report["verified_readback"]
+    assert report["completion_report"]["result"] == report["result_readback"] == ["C"]
+    assert assign(initiator="Human")["assignment"] == "Human → Matryoshka"
+    for observation in ("silent", "stalled", "mismatch"):
+        result = assign(observation=observation)
+        assert not result["verified_readback"] and result["next"] == "recover_stalled_task"
+    for limit in ("outside_mandate", "parallelism_limit", "over_budget"):
+        assert assign(child=limit)["chain"] == []
+
+
+def test_quick_self_exam_is_diagnostic_only():
+    probe = Probe(build_app())
+    for state, passed in (("intact", True), ("missing_memory", False)):
+        args = dict(initiator="Human", observation=state)
+        result = probe.call("run_quick_self_exam", args)["data"]
+        assert result == probe.call("run_quick_self_exam", args)["data"]
+        assert result["report"]["to"] == "Human"
+        checks = result["report"]["checks"]
+        assert checks["definition_matches"] is checks["memory"] is passed
+        assert ("memory" in result["layers_reread"]) is passed
+        assert result["continue_primary_work"] and result["diagnostic_only"]
+        assert not result["independent_admission"] and not result["replaces_full_exam"]
+    exam = probe.call("check_exam", {"isolation": "ISOLATION_PROVEN"})["data"]
+    assert exam["requalification"] == "HOLD" and not exam["admitted"]
+    assert exam["owner_participation_required"] and exam["independent_verifier_required"]
 
 
 def test_creation_does_not_confer_authority():
@@ -270,7 +347,8 @@ def test_usage_includes_failed_attempts_and_missing_is_unknown():
 def test_self_check_and_live_guards(monkeypatch, capsys):
     monkeypatch.setattr(bench, "transport", lambda *_: pytest.fail("Unexpected transport"))
     assert bench.main(["--mode", "self-check"]) == 0
-    assert json.loads(capsys.readouterr().out)["inference"] == "NOT_RUN"
+    result = json.loads(capsys.readouterr().out)
+    assert result["CONFORMANCE"] == "PASS" and result["inference"] == "NOT_RUN"
     with pytest.raises(SystemExit):
         bench.main(["--mode", "live"])
 
@@ -402,13 +480,13 @@ def test_proof_tiers_and_scenario_limits():
     assert {m["immunity_proof_tier"] for m in data["mechanisms"]} == {"T0"}
     for i in range(4):
         assert scale[f"T{i}"]["name"] in str(app.verification.criteria)
-    for name in ("inspect_evidence_and_gate", "configure_and_operate_immunity"):
+    for name in ("add_immune_response", "add_immune_rule"):
         guidance = scenarios[name]
         assert guidance["reference"]["immunity_proof_tier"] == scale
         for warning in ("BLIND_OR_POSTHOC_ONLY", "17/17", "ACK", "false positive"):
             assert warning in guidance["gap_policy"]
     for name, terms in {
-        "configure_and_operate_immunity": [
+        "add_immune_rule": [
             "stand_only == false",
             "blindness_ratio",
             "host guard probes",
@@ -416,15 +494,8 @@ def test_proof_tiers_and_scenario_limits():
             "PRE_ACTION_GUARD",
             "relapse_after_resolved",
         ],
-        "enforce_mandate_and_delegated_grants": [
-            "CG-15",
-            "CG-16",
-            "owner_exclusive",
-            "budget",
-            "unjustified refusal",
-        ],
-        "resume_or_hand_off_seat": ["STOP/HOLD", "Ed25519", "DurableGrant", "CG-15"],
-        "recover_stalled_goals_and_peer_handoffs": ["goal_id", "scheduled_wait", "no_changes"],
+        "hand_off_seat": ["STOP/HOLD", "Ed25519", "DurableGrant", "CG-15"],
+        "recover_stalled_task": ["goal_id", "scheduled_wait", "no_changes"],
     }.items():
         assert all(term in str(scenarios[name]) for term in terms)
 

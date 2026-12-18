@@ -63,7 +63,11 @@ Self-check exercises fixtures and grading offline. Live results remain **NOT_RUN
 
 ## Matryoshka verification
 
-Explore 14 scenarios, including gated operations, eight prohibited actions and two unsupported workflows. The [value benchmark](docs/MATRYOSHKA-VERIFICATION.md) compares a strong prompt and skills with the same model plus sandbox controls. Live comparisons are **NOT_RUN**. The [core gaps](docs/MATRYOSHKA-CORE-GAPS.md) explain the missing proof and why longitudinal improvement remains blocked. S0 retains its original admission fixture and tool schema for reproducibility.
+- **Matryoshka** adds versioned layers inside inference (role, rules, constraints, memory and immunity). **Inference** is the model + provider. **Runtime** is the execution environment or harness. The Explorer has nine stably numbered scenarios (`01`–`09`) for this combination.
+- **01** Create a Matryoshka · **02** Hand off a seat · **03** Run a full exam · **04** Add an immune rule · **05** Add an immune response · **06** Assign a task and verify the completion report · **07** Recover a stalled task (temporary workaround) · **08** Manage runtime lifecycle (secondary) · **09** Run a quick self-exam.
+- **Default autonomy** lets a Matryoshka act within its mandate. Ask the owner only before a truly irreversible action or before exceeding the approved monetary budget. At a $10 limit, spending up to $10 is already authorized.
+
+Stability, working individual immune history and continuous Matryoshka → Matryoshka communication take priority. Self-improvement remains in the [backlog](docs/MATRYOSHKA-CORE-GAPS.md#cg-01). The Quick Self-Exam is diagnostic only. Independent admission requires the Full Exam. Re-qualification is on **HOLD** pending owner participation. Live [value comparisons](docs/MATRYOSHKA-VERIFICATION.md) are **NOT_RUN**. S0 retains its original admission fixture and tool schema for reproducibility.
 
 ## Shadow Pacer verification
 
