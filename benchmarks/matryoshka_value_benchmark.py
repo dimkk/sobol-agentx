@@ -19,8 +19,9 @@ from playground.discovery import Probe
 from examples.adapters.matryoshka_adapter import build_app
 from tests.scan_helpers import PUBLIC_PATTERNS
 
-from .paired_e2e_benchmark import bounded, transport, usage_counts
+from .paired_e2e_benchmark import transport, usage_counts
 from .value_common import DISCOVERY_HINT, UNAVAILABLE, ToolLoopGuard, incident_tools, parse_answer
+from .value_common import transport as request_with_retries
 
 ARMS = ("plain_model", "model_with_matryoshka")
 TASKS = {
@@ -623,6 +624,7 @@ class Config:
     timeout_s: int = 120
     graceful_wrapup: bool = True
     loop_protocol: str = "v3"
+    retry_protocol: str = "transient-v1:1,3;retry-after<=10"
 
 
 def digest(value):
@@ -656,16 +658,17 @@ def run_one(task, arm, rep, config, send):
             stream=False,
         )
         request_start = perf_counter()
-        reply = bounded(send, payload, timeout)
+        reply, retries = request_with_retries(send, payload, timeout)
         elapsed_s = round(perf_counter() - request_start, 3)
         if not isinstance(reply, dict):
             stop = "timeout" if reply == "timeout" else "provider_error"
-            requests.append({"error": stop, "elapsed_s": elapsed_s})
+            requests.append({"error": stop, "elapsed_s": elapsed_s, "retries": retries})
             break
         counts = usage_counts(reply)
         requests.append(
             {
                 "elapsed_s": elapsed_s,
+                "retries": retries,
                 "actual_model": reply.get("model"),
                 "usage": reply.get("usage"),
                 "tokens": counts[1] if counts else None,
