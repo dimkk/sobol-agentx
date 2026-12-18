@@ -605,6 +605,7 @@
         <div class="grid">
           <div id="stories"></div>
           <div>
+            <h3 id="scenarioTitle"></h3>
             <p id="goal"></p>
             <p id="reason"></p>
             <div id="guidance"></div>
@@ -797,6 +798,10 @@
         box.append(card);
       }
     }
+    function scenarioTitle(s, index) {
+      const number = String(s.number ?? index + 1).padStart(2, "0");
+      return number + ". " + s.title;
+    }
     function draw() {
       clear();
       spec = specs.agentx;
@@ -892,8 +897,8 @@
       drawBaseline();
       $("raw").replaceChildren(raw(specs));
       $("stories").replaceChildren();
-      for (const s of spec.scenarios) {
-        const b = node("button", s.title);
+      for (const [index, s] of spec.scenarios.entries()) {
+        const b = node("button", scenarioTitle(s, index));
         b.append(node("span", s.status, statusClass(s.status)));
         const limits = boundaries(s);
         if (limits) b.append(node("small", limits));
@@ -903,6 +908,7 @@
       if (spec.scenarios.length) select(spec.scenarios[0]);
       else {
         story = null;
+        $("scenarioTitle").textContent = "";
         $("run").disabled = true;
         $("goal").textContent = "No scenarios available for this caller.";
         for (const id of [
@@ -1006,6 +1012,11 @@
       $("flatResult").replaceChildren();
       $("invoke").disabled = !tool;
     };
+    function recordedRun(...parts) {
+      const key = parts.join("/");
+      if (!Object.hasOwn(bundle.runs, key)) throw new Error("Missing replay.");
+      return bundle.runs[key];
+    }
     $("flat").onsubmit = async (e) => {
       e.preventDefault();
       const current = spec,
@@ -1013,7 +1024,7 @@
       $("invoke").disabled = true;
       try {
         const r = replay
-          ? bundle.runs[[product(), "baseline", id, "examples", 0].join("/")]
+          ? recordedRun(product(), "baseline", id, "examples", 0)
           : await api("/api/products/" + product() + "/run", {
               view: "baseline",
               scenario: id,
@@ -1037,6 +1048,7 @@
       [...$("stories").children].forEach((b, i) =>
         b.setAttribute("aria-pressed", spec.scenarios[i] === story),
       );
+      $("scenarioTitle").textContent = scenarioTitle(s, spec.scenarios.indexOf(s));
       $("goal").textContent = s.human_value;
       $("reason").textContent = boundaries(s);
       $("guidance").replaceChildren();
@@ -1271,10 +1283,12 @@
       $("contract").hidden = true;
       specs = spec = null;
       const ticket = generation;
-      const k = product(),
-        data = replay
-          ? bundle.specs[k]
-          : await api("/api/products/" + k + "/discover");
+      const k = product();
+      if (replay && !Object.hasOwn(bundle.specs, k))
+        throw new Error("Missing product specification.");
+      const data = replay
+        ? bundle.specs[k]
+        : await api("/api/products/" + k + "/discover");
       if (ticket === generation && k === product()) {
         specs = data;
         draw();
@@ -1292,7 +1306,7 @@
         $("run").disabled = true;
         if (!replay) for (const read of readers) read(args);
         const r = replay
-          ? bundle.runs[[product(), "agentx", story.id, group, i].join("/")]
+          ? recordedRun(product(), "agentx", story.id, group, i)
           : await api("/api/products/" + product() + "/run", {
               view: "agentx",
               scenario: story.id,

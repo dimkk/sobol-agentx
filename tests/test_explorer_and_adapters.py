@@ -2,6 +2,8 @@
 
 import ast
 import json
+import shutil
+import subprocess
 import sys
 import threading
 import tomllib
@@ -16,7 +18,7 @@ from playground.export_static import export
 from playground.runner import run
 from playground.server import serve
 
-from sobol_agentx import is_valid
+from sobol_agentx import Scenario, canonical_json_bytes, is_valid
 from tests.scan_helpers import SRC_DIR, check_hygiene, scan_public_safe
 from tests.test_l1_schemas import EXTRA_NEGATIVE, NEGATIVE, POSITIVE
 
@@ -93,6 +95,51 @@ def test_products_and_discovery(tmp_path, monkeypatch):
                         )
 
 
+def test_optional_scenario_numbers_and_index_budget():
+    legacy = Scenario("legacy", "Legacy", "Original payload")
+    assert "number" not in legacy.to_summary("supported", None)
+    assert "number" not in legacy.to_detail("supported", None)
+    numbered = Scenario("stable", "Stable", "Explicit label", number="7")
+    assert numbered.to_detail("supported", None)["number"] == "07"
+    for name, make in factories().items():
+        assert len(canonical_json_bytes(make().build_capability_index())) <= 2048, name
+
+
+def test_explorer_scenario_labels():
+    html = (ROOT / "playground/static/index.html").read_text(encoding="utf-8")
+    assert 'node("button", scenarioTitle(s, index))' in html
+    assert '$("scenarioTitle").textContent = scenarioTitle(s, spec.scenarios.indexOf(s))' in html
+    assert "Object.hasOwn(bundle.specs, k)" in html and "Object.hasOwn(bundle.runs, key)" in html
+    assert "innerHTML" not in html and "eval(" not in html
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is needed to exercise the Explorer formatter")
+    formatter = html[html.index("function scenarioTitle(") : html.index("function draw()")]
+    cases = []
+    for make in factories().values():
+        for index, story in enumerate(discover(make())["scenarios"]):
+            cases.append([{"number": story.get("number"), "title": story["title"]}, index])
+    cases.append([{"number": "09", "title": "Reordered"}, 0])
+    script = (
+        formatter
+        + """
+    const cases = JSON.parse(require("fs").readFileSync(0, "utf8"));
+    console.log(JSON.stringify(cases.map(([s, i]) => scenarioTitle(s, i))));
+    """
+    )
+    output = subprocess.run(
+        [node, "-e", script],
+        input=json.dumps(cases),
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+    )
+    assert json.loads(output.stdout) == [
+        f"{s['number'] or i + 1:0>2}. {s['title']}" for s, i in cases
+    ]
+
+
 def test_trace_and_stand():
     registry = factories()
     game = registry["demo_game_advisor"]()
@@ -112,8 +159,8 @@ def test_trace_and_stand():
     editor = registry["demo_editorial_assistant"]()
     assert run(editor, "draft_publish_update", counter=True)["result"]["status"] == 403
     stand = registry["matryoshka"]()
-    assert run(stand, "resume_or_hand_off_seat", example=1)["passed"]
-    data = run(stand, "inspect_evidence_and_gate")["result"]["data"]
+    assert run(stand, "hand_off_seat", example=1)["passed"]
+    data = Probe(stand).call("inspect_evidence", {"mechanism": "G01_FINAL_RESULT"})["data"]
     assert data["role"] == "observer" and data["status"] == "BLOCKED" and not data["admitted"]
     quota = run(registry["shadowpacer"](), "inspect_quota_and_collector_health")["result"]["data"]
     assert quota["remaining"] is None and quota["pacing_owner"] == "Pacer"

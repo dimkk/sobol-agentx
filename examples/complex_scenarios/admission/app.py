@@ -150,9 +150,9 @@ def build_app():
         PRODUCT_ID,
         "Isolated exam and regression guard lifecycle.",
         value=ProductValue(
-            audience="Agent maintainers investigating a failed admission.",
+            audience="Matryoshka maintainers investigating a failed admission.",
             outcome="Separate expired qualifications from a faulty guard and check both repairs.",
-            why="A signed blind exam and behavioral checks show whether the agent can safely finish a task.",
+            why="A signed exam receipt and behavioral checks explain the sandbox admission decision.",
             not_for="Admission applies only to the exercise. It grants no live permissions.",
         ),
         verification=ProductVerification(
@@ -176,7 +176,7 @@ def build_app():
     tool(app, s.verify_receipt, receipt=TEXT)
     drivers = {}
     for name, intent, fields in [
-        ("isolated_exam", "Run a blind sandbox exam and obtain the examiner receipt.", {}),
+        ("isolated_exam", "Run an isolated sandbox exam and obtain the examiner receipt.", {}),
         (
             "repair_immunity",
             "Install the guard for the diagnosed defect.",
