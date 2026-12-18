@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
 from .capabilities import AuthPolicy, CallerContext, CapabilityRegistry
@@ -46,6 +46,58 @@ class ScenarioExample:
 
 
 @dataclass(slots=True)
+class ScenarioStep:
+    """Ordered advice for a caller. Branch keys are observed values or conditions."""
+
+    action: str
+    inputs: list[str] = field(default_factory=list)
+    outputs: list[str] = field(default_factory=list)
+    clarify: list[str] = field(default_factory=list)
+    branches: dict[str, str] = field(default_factory=dict)
+    checks: list[str] = field(default_factory=list)
+    recovery: str = ""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.action, str) or not self.action.strip():
+            raise ValueError("A step requires an action")
+        if not isinstance(self.recovery, str) or not isinstance(self.branches, dict):
+            raise ValueError("Expected recovery text and a branch mapping")
+        for values in (
+            self.inputs,
+            self.outputs,
+            self.clarify,
+            self.checks,
+            list(self.branches),
+            list(self.branches.values()),
+        ):
+            if not isinstance(values, list) or any(
+                not isinstance(v, str) or not v.strip() for v in values
+            ):
+                raise ValueError("Step entries must be non-empty strings")
+
+
+@dataclass(slots=True)
+class ScenarioGuidance:
+    """Optional model-readable advice. Execution stays with the caller."""
+
+    steps: list[ScenarioStep]
+    gap_policy: str = ""
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.steps, list)
+            or not self.steps
+            or not all(isinstance(step, ScenarioStep) for step in self.steps)
+        ):
+            raise ValueError("Guidance requires one or more ScenarioStep entries")
+        if not isinstance(self.gap_policy, str):
+            raise ValueError("Expected gap policy text")
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(slots=True)
 class Scenario:
     """Value-first scenario description without a prescribed tool workflow."""
 
@@ -63,8 +115,11 @@ class Scenario:
     required_permissions: list[str] = field(default_factory=list)
     explicit_status: ScenarioStatus | None = None
     status_reason: str | None = None
+    guidance: ScenarioGuidance | None = None
 
     def __post_init__(self) -> None:
+        if self.guidance is not None and not isinstance(self.guidance, ScenarioGuidance):
+            raise ValueError("Expected ScenarioGuidance")
         if not SCENARIO_ID_RE.match(self.id):
             raise ValueError(
                 "Scenario id must match ^[a-z][a-z0-9_-]{1,47}$: " + repr(self.id)
@@ -104,6 +159,7 @@ class Scenario:
             "status": status,
             "reason": reason,
             "tags": list(self.tags),
+            **({"guidance": self.guidance.to_dict()} if self.guidance else {}),
         }
 
     def to_detail(self, status: ScenarioStatus, reason: str | None) -> dict[str, Any]:

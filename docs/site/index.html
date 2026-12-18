@@ -424,9 +424,9 @@
           <div id="trace"></div>
         </div>
         <div class="block">
-          <h2>S0 Benchmark Results</h2>
+          <h2>S0 · Protocol microbenchmark</h2>
           <p class="muted">
-            All products · deterministic evidence checks · no model calls
+            Six scripted tasks · protocol overhead only · no model calls
           </p>
           <div id="benchmark" class="scroll"></div>
         </div>
@@ -555,6 +555,26 @@
       $("criteria").replaceChildren(
         detail("Scenario & acceptance criteria", s),
       );
+      if (s.guidance?.steps?.length) {
+        const panel = node("section");
+        panel.append(node("h3", "Guidance"));
+        const list = node("ol");
+        for (const step of s.guidance.steps) {
+          const item = node("li");
+          item.append(node("strong", step.action));
+          for (const key of ["inputs", "outputs", "clarify", "checks", "recovery"]) {
+            const value = step[key];
+            if (value?.length)
+              item.append(node("div", key + " · " + (Array.isArray(value) ? value.join(", ") : value)));
+          }
+          for (const [condition, action] of Object.entries(step.branches || {}))
+            item.append(node("div", condition + " → " + action));
+          list.append(item);
+        }
+        panel.append(list);
+        if (s.guidance.gap_policy) panel.append(node("p", s.guidance.gap_policy));
+        $("criteria").append(panel);
+      }
       $("example").replaceChildren();
       for (const group of ["examples", "counterexamples"])
         (s[group] || []).forEach((x, i) => {

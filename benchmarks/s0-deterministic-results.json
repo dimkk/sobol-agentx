@@ -1,4 +1,5 @@
 {
+  "kind": "protocol_microbenchmark",
   "mode": "DETERMINISTIC_SANDBOX",
   "rows": [
     {

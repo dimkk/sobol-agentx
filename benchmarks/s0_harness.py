@@ -1,4 +1,4 @@
-"""Paired cold starts. Task facts and scorers are independent of product discovery."""
+"""S0 protocol_microbenchmark measures overhead only. No inference about scenario value."""
 
 import argparse
 import json
@@ -321,7 +321,7 @@ def benchmark(mode="deterministic"):
                     else deterministic(probe, tools, facts, expected, correction)
                 )
                 rows.append({"product": product, "task": task, "view": view, "grade": grade, **row})
-    return {"mode": "LIVE_INFERENCE" if inference else SANDBOX, "rows": rows}
+    return {"kind": "protocol_microbenchmark", "mode": "LIVE_INFERENCE" if inference else SANDBOX, "rows": rows}
 
 
 if __name__ == "__main__":
