@@ -323,8 +323,8 @@
           "passed": true
         }
       ],
-      "discovery_bytes": 9372,
-      "discovery_token_proxy": 2343,
+      "discovery_bytes": 10084,
+      "discovery_token_proxy": 2521,
       "error_recovery": null,
       "evidence": {
         "admitted": false,

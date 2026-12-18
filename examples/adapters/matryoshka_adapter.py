@@ -57,12 +57,25 @@ def build_app():
     app = AgentXApp(
         name="matryoshka",
         version="1",
-        summary="Role rehearsal and immunity diagnostics.",
+        summary="A framework for building self-improving AI agents.",
         value=ProductValue(
-            audience="Teams building, qualifying and managing AI agents.",
-            outcome="Decide whether an agent can take a role and identify the evidence still missing.",
-            why="Blind exams and regression checks help catch repeat failures before an agent gains authority.",
-            not_for="This rehearsal cannot certify an agent, issue a live seat or run a production exam.",
+            audience="Individuals and teams building, operating and improving AI agents.",
+            outcome=(
+                "Build more reliable AI agents with built-in mechanisms for self-monitoring, "
+                "self-correction and continuous improvement."
+            ),
+            why=(
+                "System prompts and skills alone are often insufficient to ensure consistent agent behavior. "
+                "Agents can drift from their objectives, repeat mistakes and lose adherence to their instructions. "
+                "Matryoshka provides a structured foundation for agents to monitor behavior, detect deviations, "
+                "correct mistakes, develop competencies and improve over time — intended to deliver more reliable "
+                "and capable agents with verifiable competencies and reduced manual supervision."
+            ),
+            not_for=(
+                "Design intent is not a measured guarantee of automatic self-improvement: current mechanisms "
+                "cover structured monitoring, qualification checks and regression diagnostics, while unproven "
+                "outcomes require explicit verification."
+            ),
         ),
         verification=ProductVerification(
             method="Inspect the qualification ledger and read the role back before and after a rehearsed change.",
@@ -72,7 +85,11 @@ def build_app():
                 "The role changes once and rollback restores the original role.",
             ),
         ),
-        policies={"self_approval": "Forbidden. A candidate cannot approve itself.", "admission": "Requires independent qualification and owner approval."},
+        policies={
+            "sandbox_scope": "This sandbox runs isolated role and immunity checks only; it does not certify live agents or change production state.",
+            "self_approval": "Forbidden. A candidate cannot approve itself.",
+            "admission": "Requires independent qualification and owner approval.",
+        },
         auth_policy=AuthPolicy(role_permissions={"operator": {"stand:write"}}),
         default_caller={"subject": "sandbox", "roles": ["operator"]},
         feedback_sink=InMemoryFeedbackSink(),
