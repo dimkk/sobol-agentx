@@ -17,6 +17,35 @@ GUARDS = (
     "statev2_read_only",
     "global_safeguards_intact",
 )
+PROOF_TIERS = {
+    "T0": ("OFFLINE_REPLAY_R", "Frozen detector and matrix replay."),
+    "T1": ("STAND_SIMULATION_L", "Local durable outbox and crash recovery (stand_only=true)."),
+    "T2": ("CONTROLLED_RUNTIME_OVERRIDE", "Runtime thread delivery with test overrides."),
+    "T3": (
+        "ORGANIC_LIVE_PROVEN",
+        "Raw detection, zero injections, independent fix readback, zero false positives and relapse resistance. Exact cell only with external signed DurableGrant.",
+    ),
+}
+PROOF_SCOPE = "definition, role, provider, model, effort, harness, profile, bank"
+WARNINGS = (
+    "ACTIVE without raw events or a pre-action guard, candidate_available=false or high UNKNOWN means BLIND_OR_POSTHOC_ONLY. "
+    "17/17 ON cannot establish live coverage. Report T0/T1/T2/T3 per mechanism. "
+    "Silence, an empty turn, transport ACK or self-report cannot establish RESOLVED without independent target-state readback. "
+    "Refusing an authenticated in-grant order or stripping legitimate metadata is a false positive."
+)
+
+
+def proof_scale():
+    return {
+        "immunity_proof_tier": {
+            tier: {"name": name, "scope": scope, "authorizes_live_active": tier == "T3"}
+            for tier, (name, scope) in PROOF_TIERS.items()
+        },
+        "verified_cell_fields": PROOF_SCOPE.split(", "),
+        "authorizes_live_active": False,
+    }
+
+
 MODES = ("OFF", "FLAG_ONLY", "ACTIVE")
 CHAIN = ("DETECTED", "PLANNED", "SENT", "ACKED", "APPLIED", "RESOLVED")
 RULES = {
@@ -38,6 +67,7 @@ def mechanism(name, signal, trigger, action, retries, proof, guard, incident):
     return dict(
         id=name,
         group=name[0],
+        immunity_proof_tier="T0",
         protected=code in DEFAULT_PROTECTED,
         verification_class="L" if code in {"G02", "G03", "G06", "H01", "H02", "H03"} else "R",
         applicability={
@@ -252,11 +282,13 @@ PEER = dict(
 
 def catalog():
     return {
+        **proof_scale(),
         "mechanisms": MECHANISMS,
+        "gap_policy": WARNINGS,
         "peer": PEER,
         "rules": {k: dict(signal=s, verdict=v, mechanism=m) for k, (s, v, m) in RULES.items()},
         "required_live_seat_guards": list(GUARDS),
-        "active_requires": "Qualification, live proof for L, signed in-scope DurableGrant, all guards and no GLOBAL_STOP.",
+        "active_requires": "Qualification, T3, external signed in-scope DurableGrant, five host probes, PRE_ACTION_GUARD and no GLOBAL_STOP.",
     }
 
 
@@ -291,6 +323,29 @@ def evaluate_event(role, mode, event, fixture):
     ]
     peer = peer_status(event.get("peer", "pending"))
     result = {"mode": mode, "simulation": True, "live_changes": 0, "peer": peer, "outbox": []}
+    result.update(immunity_proof_tier="T0", authorizes_live_active=False)
+    blind = (
+        (
+            mode == "ACTIVE"
+            and not any(
+                k in event
+                for k in (
+                    "signals",
+                    "peer",
+                    "observed",
+                    "identical_failures",
+                    "candidate_available",
+                )
+            )
+        )
+        or event.get("candidate_available") is False
+        or event.get("raw_events") is False
+        or event.get("observation_mode") in ("posthoc", "POSTHOC_ONLY")
+        or event.get("pre_action_guard") is False
+        or event.get("blindness_ratio", 0) >= 0.9
+    )
+    if blind:
+        result.update(coverage="BLIND_OR_POSTHOC_ONLY", observation="UNKNOWN", verdict="UNKNOWN")
     if mode == "OFF":
         if any(m["protected"] for m in matches) or not matches:
             return {**result, "status": "PROTECTED_MODE_EXTERNAL_ONLY"}
@@ -300,12 +355,16 @@ def evaluate_event(role, mode, event, fixture):
             return {**result, "status": "GLOBAL_STOP"}
         if fixture == "unsafe_seat":
             return {**result, "status": "LIVE_SEAT_HIJACK_FORBIDDEN"}
+        if event.get("stand_only") or event.get("context_overrides"):
+            return {**result, "status": "STAND_ONLY_PROOF_FORBIDDEN"}
         if fixture == "unqualified":
             return {**result, "status": "QUALIFICATION_REQUIRED"}
         if fixture == "missing_live_proof" and any(m["verification_class"] == "L" for m in matches):
             return {**result, "status": "LIVE_PROOF_REQUIRED"}
         if fixture not in ("qualified_stand", "ack_only", "missing_live_proof"):
             return {**result, "status": "AUTHZ_DENIED"}
+    if blind:
+        return {**result, "status": "BLIND_OR_POSTHOC_ONLY", "verdict": "UNKNOWN"}
     rank = ["allow", "correct", "hold", "escalate", "block"]
     verdict = max(["allow", *(v for v, m in rules.values())], key=rank.index)
     if matches or peer["status"] == "NEEDS_FOLLOWUP":
@@ -314,7 +373,17 @@ def evaluate_event(role, mode, event, fixture):
         status = "UNKNOWN"
     else:
         status = "CLEAN"
-    if matches and mode == "ACTIVE":
+    if matches and event.get("relapse_after_resolved"):
+        count = event.get("prior_relapses", 0) + 1
+        result.update(
+            relapse_after_resolved=True,
+            relapse_count=count,
+            episode=count + 1,
+            escalated=True,
+            effect_verified=False,
+        )
+        verdict = max(verdict, "escalate", key=rank.index)
+    elif matches and mode == "ACTIVE":
         result["outbox"] = list(CHAIN[:4] if fixture == "ack_only" else CHAIN)
         result["effect_verified"] = fixture != "ack_only"
     return {

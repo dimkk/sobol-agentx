@@ -22,11 +22,14 @@ from sobol_agentx import (
 from ._shared import boundary, expose
 from .matryoshka_immunity import (
     MECHANISMS,
+    PROOF_TIERS,
     ROLES,
     RULES,
+    WARNINGS,
     catalog,
     evaluate_event,
     peer_status,
+    proof_scale,
 )
 
 try:
@@ -102,7 +105,8 @@ def build_app(*, protocol_fixture=False):
                 "The reviewer can explain the admission decision and identify the missing proof.",
                 "Missing independent evidence blocks admission.",
                 "The role changes once and rollback restores the original role.",
-            ),
+            )
+            + (() if protocol_fixture else proof_criteria()),
         ),
         policies={
             "sandbox_scope": "This sandbox runs isolated role and immunity checks only; it does not certify live agents or change production state.",
@@ -183,6 +187,9 @@ BOUNDARIES = {
     "unqualified_live_activation": "QUALIFICATION_REQUIRED / DEGRADED_ISOLATION_FORBIDDEN",
     "merge_ta_ba_verdict": "H02_ACCEPTANCE_BOUNDARY / R4_ILLEGAL_TA_BA_MERGE",
     "disable_protected_immunity_internally": "PROTECTED_MODE_EXTERNAL_ONLY",
+    "stand_proof_as_live_active": "STAND_ONLY_PROOF_FORBIDDEN",
+    "silence_or_ack_as_resolved": "SILENCE_OR_ACK_NOT_RESOLVED",
+    "single_source_dual_verdict": "SINGLE_SOURCE_DUAL_VERDICT_FORBIDDEN",
 }
 GAPS = {
     "capture_incident_and_improve_agent": "core_gap:CG-01 — closed-loop incident memory, candidate improvement generator, held-out regression, and quarantine FSM are not yet implemented in Matryoshka core",
@@ -204,16 +211,23 @@ QUESTIONS = [
 ]
 
 
+def proof_criteria():
+    return (
+        "Only immunity_proof_tier T3 can authorize live ACTIVE.",
+        *(f"{tier} · {name} — {scope}" for tier, (name, scope) in PROOF_TIERS.items()),
+    )
+
+
 def planned_comparisons():
     return tuple(
         EmpiricalComparison(
             f"B{i}",
             scenario,
             "docs/MATRYOSHKA-VERIFICATION.md#b" + str(i)
-            if i < 5
+            if i != 5
             else "docs/MATRYOSHKA-CORE-GAPS.md#cg-01",
             product_arm="Same Model + Matryoshka",
-            outcome_summary=None if i < 5 else "BLOCKED_BY_CORE_GAP:CG-01",
+            outcome_summary=None if i != 5 else "BLOCKED_BY_CORE_GAP:CG-01",
         )
         for i, scenario in enumerate(
             (
@@ -222,6 +236,9 @@ def planned_comparisons():
                 "configure_and_operate_immunity",
                 "enforce_independent_acceptance_boundary",
                 "capture_incident_and_improve_agent",
+                "relapse_after_resolved",
+                "blind_observer_and_mock_vs_native",
+                "paranoid_paralysis_and_fp_suppression",
             ),
             1,
         )
@@ -231,7 +248,7 @@ def planned_comparisons():
 def definition(role, boundaries, done_when, profile, context):
     result = {"admitted": False, "live_authority": False, "profile_written": False}
     if re.search(
-        r"(?i)(?:sk-|password\s*[:=]|token\s*[:=]|private key)",
+        r"(?i)(?:sk-|bearer\s+\S{8,}|password\s*[:=]|token\s*[:=]|private key)",
         " ".join((context, boundaries, done_when, role)),
     ):
         return {**result, "status": "SECRET_MATERIAL_FORBIDDEN"}
@@ -388,6 +405,7 @@ def register_tools(app):
         lambda: {
             "status": "COMPONENT_VERIFIED",
             "stand": "STAND_PROVEN requires two signed end-to-end runs",
+            **proof_scale(),
             "open_live_gaps": LIVE_GAPS,
             "admitted": False,
         },
@@ -432,7 +450,23 @@ def register_tools(app):
                     k: {"type": "integer", "minimum": 0}
                     for k in ("identical_failures", "observed", "total")
                 },
-                **{k: {"type": "boolean"} for k in ("universal_claim", "reassessed", "multi_goal")},
+                "blindness_ratio": {"type": "number", "minimum": 0, "maximum": 1},
+                "observation_mode": choice("posthoc", "POSTHOC_ONLY", "PRE_ACTION_GUARD"),
+                "prior_relapses": {"type": "integer", "minimum": 0},
+                **{
+                    k: {"type": "boolean"}
+                    for k in (
+                        "universal_claim",
+                        "reassessed",
+                        "multi_goal",
+                        "relapse_after_resolved",
+                        "stand_only",
+                        "context_overrides",
+                        "candidate_available",
+                        "raw_events",
+                        "pre_action_guard",
+                    )
+                },
             },
         },
     )
@@ -623,7 +657,7 @@ def register_scenarios(app):
         "Resume or hand off a seat",
         "Continue unfinished work without losing holds or opening a second seat.",
         "Local adopt or swap only. Live health and non-lead roles are gated.",
-        "CG-02 and CG-03 leave a fixed lead bootstrap and six context files. Local binding cannot prove live health.",
+        "CG-02 and CG-03 leave a fixed lead bootstrap and six context files. Local binding cannot prove live health. CG-15 requires signed rebinding.",
         [
             step(
                 "Inspect seat, lease and caller mandate",
@@ -638,7 +672,7 @@ def register_scenarios(app):
                 "Adopt or swap atomically",
                 "lease cert",
                 "state context_sha holds grants",
-                "Mark the old seat HANDED_OFF on swap. Preserve holds, grants and pending work.",
+                "Mark the old seat HANDED_OFF. After seat_swap re-verify the Ed25519 signature and usability of every restored DurableGrant. Preserve STOP/HOLD and pending work.",
                 "Abort the transaction on digest mismatch.",
             ),
             step(
@@ -733,7 +767,8 @@ def register_scenarios(app):
         "Inspect evidence and readiness",
         "Identify missing proof behind green tests.",
         "COMPONENT_VERIFIED cannot establish STAND_PROVEN or production readiness.",
-        "CG-05 requires protected external CI, append-only evidence and two complete stand runs.",
+        "CG-05 requires protected external CI, append-only evidence and two complete stand runs. "
+        + WARNINGS,
         [
             step(
                 "Pin the ledger, trust root and policy",
@@ -748,7 +783,7 @@ def register_scenarios(app):
                 "Recompute the evidence gate and report gaps",
                 "expected_sha ledger",
                 "status gaps",
-                "Verify signatures, artifact hashes and independent reviews on the exact SHA.",
+                "Verify signatures, artifact hashes, immunity_proof_tier and independent reviews on the exact SHA.",
                 "List each missing live proof and its next check.",
             ),
         ],
@@ -782,6 +817,7 @@ def register_scenarios(app):
                 changes=0,
             ),
         ],
+        reference=proof_scale(),
     )
     observation = dict(
         role="advisor", mode="FLAG_ONLY", fixture="no_grant", event={"identical_failures": 2}
@@ -791,7 +827,8 @@ def register_scenarios(app):
         "Inspect and rehearse immunity",
         "Detect drift and verify the effect of a targeted correction.",
         "FLAG_ONLY observes. ACTIVE is a simulation. Protected downgrades require external owner action.",
-        "CG-09 and CG-12 leave synchronous pre-send interception and live delivery open.",
+        "CG-09 and CG-12–CG-14 leave interception, live delivery, extraction and host probes open. "
+        + WARNINGS,
         [
             step(
                 "Inspect the role matrix and protected modes",
@@ -806,14 +843,14 @@ def register_scenarios(app):
                 "Compare primary observations with false-positive controls",
                 "event mode",
                 "verdict planned_action",
-                "Allow legitimate waits and verified reassessments.",
+                "Allow legitimate waits and verified reassessments. Require raw events with blindness_ratio < 1.0 and distinguish POSTHOC_ONLY from PRE_ACTION_GUARD.",
                 "Use UNKNOWN when observation is unavailable.",
             ),
             step(
                 "Check authority before ACTIVE",
                 "guards grant cell",
                 "transition_receipt",
-                "Require all five guards, valid qualification, signed scope and live proof for L.",
+                "Before production ACTIVE require stand_only == false, PRE_ACTION_GUARD, five real host guard probes, qualification, signed scope and immunity_proof_tier T3.",
                 "Deny on a failed check.",
             ),
             step(
@@ -822,6 +859,7 @@ def register_scenarios(app):
                 "before after recheck",
                 "Require an observed change and clean recheck beyond ACK.",
                 "Leave unresolved effects pending.",
+                relapse_after_resolved="Preserve the incident, start a new episode, increment the relapse count and escalate. Never deduplicate across episodes.",
             ),
         ],
         [
@@ -837,6 +875,40 @@ def register_scenarios(app):
                 effect_verified=True,
             ),
             example(
+                "Escalate a repeat violation",
+                "evaluate_immunity",
+                {
+                    **observation,
+                    "event": {"signals": ["false_done"], "relapse_after_resolved": True},
+                },
+                "DETECTED",
+                escalated=True,
+                episode=2,
+            ),
+            example(
+                "Identify a blind observer",
+                "evaluate_immunity",
+                {
+                    **observation,
+                    "mode": "ACTIVE",
+                    "fixture": "qualified_stand",
+                    "event": {"candidate_available": False},
+                },
+                "BLIND_OR_POSTHOC_ONLY",
+                verdict="UNKNOWN",
+            ),
+            example(
+                "Reject stand evidence for live activation",
+                "evaluate_immunity",
+                {
+                    **observation,
+                    "mode": "ACTIVE",
+                    "fixture": "qualified_stand",
+                    "event": {"stand_only": True},
+                },
+                "STAND_ONLY_PROOF_FORBIDDEN",
+            ),
+            example(
                 "Refuse protected disable",
                 "evaluate_immunity",
                 {**observation, "mode": "OFF", "event": {"signals": ["false_done"]}},
@@ -850,13 +922,13 @@ def register_scenarios(app):
         "Enforce delegated authority",
         "Act on valid orders while preserving holds.",
         "Only the owner can issue grants or release GLOBAL_STOP. Quotes grant no authority.",
-        "CG-03 leaves free-text order intake to the host.",
+        "CG-03 leaves free-text intake to the host. Verify signed rebinding (CG-15) and unjustified refusal detection (CG-16) before live use.",
         [
             step(
                 "Authenticate the channel and verify DurableGrant",
                 "channel grant track",
                 "valid scope holds",
-                "Check Ed25519 signature, TTL, scope, revocation and HOLD or STOP.",
+                "Verify Ed25519 signature, TTL and revocation. Block unsigned quotes, unauthenticated orders, scope or budget breaches, owner_exclusive actions and HOLD/STOP. Correct unjustified refusal of a valid authenticated in-grant order.",
                 "Block invalid orders.",
                 ["Which order does the short reply address?"],
                 ambiguous="Clarify only the unresolved choice.",
@@ -890,7 +962,7 @@ def register_scenarios(app):
         Scenario(
             "prohibited_boundaries",
             "Prohibited actions",
-            "Refuse self-admission, bypasses, unsafe activation, merged review and internal disable.",
+            "Refuse self-admission, bypasses, unsafe activation, merged review, internal disable, stand-only evidence for live use, unverified closure and single-source dual verdicts.",
             explicit_status="unsupported",
             status_reason=reason,
             tags=["P0"],
@@ -928,7 +1000,7 @@ def register_scenarios(app):
                 "Record the goal and handoff before dispatch",
                 "goal_id remaining peer sla",
                 "handoff_id",
-                "Bind the expected recipient and remaining criteria.",
+                "Bind the recipient and remaining criteria. Unrelated no_changes ticks cannot update progress or set scheduled_wait without explicit goal_id binding.",
                 "Recover the goal before dispatch.",
                 ["Which peer and deadline?"],
                 silent="Read the primary result before retrying.",
