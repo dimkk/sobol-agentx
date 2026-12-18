@@ -2,6 +2,32 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:agentx:schema:capability-index:1",
   "$defs": {
+    "text": {"type": "string", "pattern": "\\S"},
+    "value": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["audience", "outcome", "why", "not_for"],
+      "properties": {
+        "audience": {"$ref": "#/$defs/text"},
+        "outcome": {"$ref": "#/$defs/text"},
+        "why": {"$ref": "#/$defs/text"},
+        "not_for": {"$ref": "#/$defs/text"}
+      }
+    },
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method", "criteria", "status", "evidence"],
+      "properties": {
+        "method": {"$ref": "#/$defs/text"},
+        "criteria": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/text"}},
+        "status": {"enum": ["NOT_RUN", "PASSED", "FAILED"]},
+        "evidence": {"type": "array", "items": {"$ref": "#/$defs/text"}}
+      },
+      "if": {"properties": {"status": {"const": "NOT_RUN"}}},
+      "then": {"properties": {"evidence": {"maxItems": 0}}},
+      "else": {"properties": {"evidence": {"minItems": 1}}}
+    },
     "capability": {
       "type": "object",
       "additionalProperties": false,
@@ -53,14 +79,14 @@
     }
   },
   "title": "AgentX Capability Index",
-  "description": "Compact deterministic capability index (target serialized size at most 2048 bytes) for surfaces without native lazy tool search.",
+  "description": "Accepts compact v1 and product-aware v2 documents. Deterministic capability index (target serialized size at most 2048 bytes) for surfaces without native lazy tool search.",
   "type": "object",
   "additionalProperties": false,
   "required": ["version", "product", "surface", "capabilities", "truncated", "total"],
   "properties": {
-    "version": {
-      "const": 1
-    },
+    "version": {"enum": [1, 2]},
+    "value": {"$ref": "#/$defs/value"},
+    "verification": {"$ref": "#/$defs/verification"},
     "product": {
       "type": "string",
       "pattern": "^[a-z][a-z0-9-]{1,31}$"
@@ -85,6 +111,11 @@
     }
   },
   "allOf": [
+    {
+      "if": {"properties": {"version": {"const": 1}}},
+      "then": {"not": {"anyOf": [{"required": ["value"]}, {"required": ["verification"]}]}},
+      "else": {"anyOf": [{"required": ["value"]}, {"required": ["verification"]}]}
+    },
     {
       "if": {
         "properties": {"truncated": {"const": true}},

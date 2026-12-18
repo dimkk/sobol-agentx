@@ -2,6 +2,14 @@
 
 The question is whether a model given a user goal can find a useful scenario, collect missing evidence and reach a verified answer. S0 remains a separate protocol_microbenchmark.
 
+## What counts as success?
+
+The traditional path is `Human ↔ Product`. In the LLM-first path, `Human ↔ Inference ↔ Product`, we ask whether the person receives a useful, verifiable result. **A successful tool call ≠ delivered human value.**
+
+- **Human Value** starts with **1. Value**. Define the intended user, the decision they need to make and observable evidence they can check.
+- **Inference Delivery** follows **2. Scenarios** and their optional guidance, uses **3. Capabilities** within **4. Constraints**, and returns observations for **5. Verification**. **6. Feedback** lets the model or user flag missing support.
+- Grade the trace and answer against the case criteria. Report user acceptance separately. A scripted check, a feedback receipt or even a passing case alone cannot establish that the human goal was met. Keep unrun product verification at `NOT_RUN`.
+
 ## Run
 
 From the repository root, install the current checkout. The default runner uses the standard library. The optional benchmark extra enables local tokenization of discovery payloads.

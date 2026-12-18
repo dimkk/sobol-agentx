@@ -8,7 +8,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlsplit
 
-from .discovery import ROOT, SANDBOX, discover, factories
+from .discovery import ROOT, SANDBOX, TOOL_REPORT_FEEDBACK, Probe, discover, factories
 from .runner import run
 
 
@@ -58,7 +58,7 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) != 5 or parts[1:3] != ["api", "products"] or parts[3] not in registry:
             return self.send({"error": "Unknown endpoint"}, 404)
         key, action = parts[3:]
-        if action not in (("discover",) if get else ("run", "reset")):
+        if action not in (("discover",) if get else ("run", "reset", "feedback")):
             return self.send({"error": "Invalid method"}, 405)
         sessions = self.server.sessions
         cookie = SimpleCookie(self.headers.get("Cookie", "")).get("agentx")
@@ -80,6 +80,10 @@ class Handler(BaseHTTPRequestHandler):
         if not 0 < length <= 65536 or self.headers.get_content_type() != "application/json":
             return self.send({"error": "Expected a JSON body up to 64 KiB"}, 400)
         data = json.loads(self.rfile.read(length))
+        if action == "feedback":
+            if not isinstance(data, dict) or data.keys() - {"category", "summary", "severity"}:
+                raise ValueError
+            return self.send(Probe(app).call(TOOL_REPORT_FEEDBACK, data))
         if not isinstance(data, dict) or data.keys() - {
             "scenario",
             "view",

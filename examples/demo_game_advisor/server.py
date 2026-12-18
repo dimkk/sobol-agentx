@@ -14,6 +14,8 @@ from sobol_agentx import (
     GraphQLPolicy,
     InMemoryFeedbackSink,
     JsonlFileFeedbackSink,
+    ProductValue,
+    ProductVerification,
     Scenario,
     ScenarioExample,
 )
@@ -122,6 +124,21 @@ def build_app(feedback_path: str | os.PathLike[str] | None = None, *, sandbox: b
         name=APP_NAME,
         version=APP_VERSION,
         summary="Read-only ARPG item reference and build DPS advisor with explicit coverage.",
+        value=ProductValue(
+            audience="Players choosing gear for a particular level and build.",
+            outcome="Find eligible items and estimate damage with visible assumptions.",
+            why="Explicit exclusions help players avoid planning around unusable gear.",
+            not_for="No live market feed or changes to a player account.",
+        ),
+        verification=ProductVerification(
+            method="Check level filters and source coverage, then inspect the damage estimate and assumptions.",
+            criteria=(
+                "The player can identify wearable candidates and explain the damage estimate.",
+                "Unknown levels are excluded and counted.",
+                "Estimates include provenance and assumptions.",
+            ),
+        ),
+        policies={"access": "Read-only queries over bundled data."},
         feedback_sink=InMemoryFeedbackSink() if sandbox else JsonlFileFeedbackSink(path),
         default_caller=CallerContext(subject="tool-client", roles=frozenset({"reader"})),
         instructions_budget=2048,

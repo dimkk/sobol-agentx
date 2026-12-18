@@ -13,11 +13,14 @@ TEXT = {"type": "string", "minLength": 1}
 GAP = "State unsupported requests explicitly. Only for a real gap, optionally report missing_capability with a brief summary. Never include user data."
 
 
-def product(name, summary):
+def product(name, summary, *, value, verification, policies):
     return AgentXApp(
         name=name.replace("_", "-"),
         version="1",
         summary=summary,
+        value=value,
+        verification=verification,
+        policies=policies,
         feedback_sink=InMemoryFeedbackSink(),
     )
 
@@ -37,12 +40,12 @@ def schema(properties):
     }
 
 
-def story(app, title, steps, criteria, sample, args, checks):
+def story(app, title, human_value, steps, criteria, sample, args, checks):
     app.register_scenario(
         Scenario(
             app.name,
             title,
-            app.summary,
+            human_value,
             capability_refs=[cap.name for cap in app.capabilities.all()],
             guidance=ScenarioGuidance(steps, GAP),
             acceptance_criteria=criteria,

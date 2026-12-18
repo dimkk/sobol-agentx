@@ -71,6 +71,7 @@ from .metrics import (
     p95,
     percentile,
 )
+from .product import ProductValue, ProductVerification
 from .redact import REDACTED, redact_text, redact_value
 from .scenarios import (
     Scenario,
@@ -125,6 +126,8 @@ __all__ = [
     "PlanHandle",
     "PolicyDecision",
     "ProblemDetail",
+    "ProductValue",
+    "ProductVerification",
     "Scenario",
     "ScenarioExample",
     "ScenarioGuidance",

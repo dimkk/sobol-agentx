@@ -1,8 +1,25 @@
 # Sobol AgentX — a UI framework for LLMs
 
-**Swagger + Storybook for AI-native products.** Inspect the contract a model sees, try a user goal, and check the effect of each call. A product team can show what works for the current caller, why a feature is gated, and what the product cannot do.
+AgentX is a framework for delivering human value through AI inference. It defines a standard contract for how products expose their value, scenarios and capabilities to language models, and how the resulting value is delivered and verified for the end user.
 
-Try a gear search that excludes unknown levels. Then try publishing an article as an editor and as a reader. The same Explorer displays the returned data, access decision, verification, rollback and feedback receipt.
+Traditional `Human ↔ Product` becomes LLM-first `Human ↔ Inference ↔ Product`. A person asks for an outcome, inference uses the product and the person needs a way to confirm the result.
+
+**AgentX Explorer** is like **Swagger + Storybook for MCP / AI-native products**. Read the contract a model sees, try an example and inspect the evidence.
+
+## One contract, six parts
+
+The **Human Value** side defines who benefits, what changes and how the person can confirm it. The **Inference Delivery** side gives a model the tasks, tools, guidance and limits to get there.
+
+| Contract part | Question the product answers |
+|---|---|
+| 1. Value | Who needs this product, what outcome can they expect, why does it matter and what falls outside its scope? |
+| 2. Scenarios | Which tasks are supported, gated or unsupported? What steps, examples and counterexamples clarify a task? |
+| 3. Capabilities | Which tools, API operations or GraphQL queries can the caller use, with what input and output schemas? |
+| 4. Constraints | Which roles, permissions, flags or policies limit the work, and why? |
+| 5. Verification | How can the user check the result against acceptance criteria? What evidence exists? |
+| 6. Feedback | How can a person or model report a gap or defect and check the receipt? |
+
+**A successful tool call ≠ delivered human value.** A search can return items the player cannot equip. Check the level exclusions, then ask whether the player found a usable upgrade. A passing example leaves product evidence at `NOT_RUN` until the product supplies an assessment.
 
 ## 60-second quickstart
 
@@ -13,7 +30,7 @@ python -m pip install ".[graphql]"
 python -m playground.server --host 127.0.0.1 --port 18445
 ```
 
-Open [the Playground](http://127.0.0.1:18445), select **Demo Editorial Assistant**, choose **Update and publish a catalog article** and press **Run Scenario**. Expand a trace step for raw JSON. Select the reader counterexample to see a 403. **Reset Sandbox** replaces the selected product for this browser session.
+Open [the Playground](http://127.0.0.1:18445), select **Demo Editorial Assistant**, choose **Update and publish a catalog article** and press **Run Scenario**. Open **Technical Inspector → Execution Trace** for requests and responses. The inspector also contains the interactive baseline comparison, raw contract and S0. Select the reader counterexample to see a 403. **Reset Sandbox** replaces the selected product for this browser session.
 
 The current version is 0.1.0. For a local core-only install use `python -m pip install .`. The registry equivalent `pip install sobol-agentx` assumes publication. Explorer and examples run from this checkout.
 
@@ -27,7 +44,7 @@ S0 is a **protocol_microbenchmark**. Its scripted calls measure protocol overhea
 |---|---:|---:|
 | Evidence checks passed | 5/6 | 5/6 |
 | Tool calls, including feedback | 11 | 27 |
-| Discovery response bytes | 12,582 | 40,933 |
+| Discovery response bytes | 12,761 | 54,179 |
 | Other response bytes | 2,238 | 2,892 |
 | Recovery after invalid input | 1/1 | 1/1 |
 | Local receipts recorded | 0/6 | 6/6 |
@@ -47,9 +64,9 @@ Self-check exercises fixtures and grading offline. Live results remain **NOT_RUN
 ## Add a product
 
 1. Copy [the release gate](examples/quickstart_new_product/app.py) into `examples/my_product/app.py`. Give it a unique `PRODUCT_ID` or remove the override to use the directory name.
-2. Return a fresh `AgentXApp` from `build_app()`. Register your handler, input schema and scenario. An example supplies `tool`, `arguments` and optional `checks` against fields in the returned data. Use a disposable store and in-memory feedback.
+2. Return a fresh `AgentXApp` from `build_app()`. Give it a technical `summary`, a `ProductValue(audience, outcome, why, not_for)`, `policies` and a `ProductVerification(method, criteria)`. Register your handler, schemas and scenario. Use `human_value` for the outcome of that one task. An example supplies `tool`, `arguments` and optional `checks` against fields in the returned data. Use a disposable store and in-memory feedback.
 3. Optionally add `guidance=ScenarioGuidance(steps=[ScenarioStep("Inspect", outputs=["decision"])])` to a scenario. Its ordered advice is available through discovery and detail. The model chooses which actions to take.
-4. Restart the server. Compare both views and try a counterexample. To expose the example over stdio run `python -m examples.quickstart_new_product.app`.
+4. Restart the server. All six sections appear without Explorer edits. Try a counterexample and inspect the local receipt. To expose the example over stdio run `python -m examples.quickstart_new_product.app`.
 
 ## Architecture and verification
 
@@ -76,4 +93,4 @@ Read the [whitepaper](docs/WHITEPAPER.md), [references](docs/REFERENCES.md), [ex
 
 ## По-русски
 
-AgentX показывает доступные цели, ограничения и результат действий глазами модели. Запустите Playground командами выше, выберите сценарий и проверьте JSON каждого шага. В S0 заскриптованные проверки прошли в 5 случаях из 6 в обоих режимах. S0 измеряет расходы протокола и не оценивает пользу сценариев для модели. Точная стоимость осталась неизвестной, а на обнаружение сценариев AgentX потратил больше байтов. Платных вызовов не было.
+AgentX помогает человеку получить и проверить результат через ИИ. В Explorer сначала прочитайте, кому полезен продукт, затем выберите задачу и сравните результат с критериями. Успешный вызов инструмента сам по себе не подтверждает пользу для человека. Запустите Playground командами выше, выберите сценарий и проверьте JSON каждого шага. В S0 заскриптованные проверки прошли в 5 случаях из 6 в обоих режимах. S0 измеряет расходы протокола и не оценивает пользу сценариев для модели. Точная стоимость осталась неизвестной, а на обнаружение сценариев AgentX потратил больше байтов. Платных вызовов не было.
