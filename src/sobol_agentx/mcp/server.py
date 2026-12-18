@@ -63,7 +63,7 @@ TOOL_DISCOVER_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
     "properties": {
         "view": {"enum": ["full"]},
-        "mode": {"type": "string", "enum": ["full", "compact"], "default": "full"},
+        "mode": {"type": "string", "enum": ["full", "compact", "brief"], "default": "full"},
         "scenario_id": {"type": "string"},
         "tag": {"type": "string", "minLength": 1, "maxLength": 64},
         "include_unavailable": {"type": "boolean", "default": True},
@@ -266,6 +266,37 @@ def _builtin_tool_descriptors() -> list[dict[str, Any]]:
     ]
 
 
+def _brief_detail(detail: dict[str, Any], capabilities: list[dict[str, Any]]) -> dict[str, Any]:
+    """Keep operational guidance and examples usable on this surface."""
+    result = {
+        key: detail[key]
+        for key in (
+            "id",
+            "status",
+            "reason",
+            "status_reason",
+            "required_flags",
+            "required_permissions",
+        )
+        if detail.get(key)
+    }
+    if capabilities:
+        result["capability_refs"] = [c["name"] for c in capabilities]
+    for group in ("examples", "counterexamples"):
+        visible = [e for e in detail[group] if not e.get("illustrative_only")]
+        if visible:
+            result[group] = visible
+    steps = (detail.get("guidance") or {}).get("steps", [])
+    if steps:
+        result["guidance"] = {
+            "steps": [
+                {k: step[k] for k in ("action", "checks", "branches", "recovery") if step.get(k)}
+                for step in steps
+            ]
+        }
+    return result
+
+
 class McpServer:
     """MCP server exposing AgentX discovery, product tools, resources and prompts."""
 
@@ -424,6 +455,15 @@ class McpServer:
     def _tools(self, caller: CallerContext) -> list[dict[str, Any]]:
         tools = self._capability_tools(caller)
         for tool in _builtin_tool_descriptors():
+            if tool["name"] == TOOL_DISCOVER and self.exposed_capabilities is not None:
+                tool["inputSchema"] = {
+                    "type": "object",
+                    "properties": {
+                        "mode": {"enum": ["brief", "compact", "full"]},
+                        "scenario_id": {"type": "string"},
+                    },
+                    "additionalProperties": False,
+                }
             if (
                 tool["name"] != TOOL_REPORT_FEEDBACK
                 or self.app.policy.authorize(caller, self.feedback_capability, {}).allowed
@@ -455,8 +495,9 @@ class McpServer:
             include_unavailable=arguments.get("include_unavailable", True),
             tag=arguments.get("tag"),
         )
+        brief = arguments.get("mode") == "brief"
         projection: dict[str, Any] = {}
-        if self.exposed_capabilities is not None:
+        if brief or self.exposed_capabilities is not None:
             visible = [
                 cap
                 for cap in catalog["capabilities"]
@@ -467,7 +508,7 @@ class McpServer:
             projection["callable_tools"] = sorted(t["name"] for t in self._capability_tools(caller))
             # Apply the legacy index byte budget after projection, never before.
             catalog.pop("capability_index", None)
-            if names and "scenario_id" not in arguments and arguments.get("mode") != "compact":
+            if names and "scenario_id" not in arguments and arguments.get("mode", "full") == "full":
                 registry = CapabilityRegistry()
                 for capability in self.app.capabilities.all(include_disabled=False):
                     if capability.name in names:
@@ -476,6 +517,16 @@ class McpServer:
                     product=self.app.name, surface=self.app.surface
                 )
         scenario_id = arguments.get("scenario_id")
+        if brief and scenario_id is None:
+            return {
+                "ok": True,
+                "product": catalog["product"],
+                **projection,
+                "policies": catalog["constraints"]["policies"],
+                "scenarios": [
+                    {"id": row["id"], "status": row["status"]} for row in catalog["scenarios"]
+                ],
+            }
         if scenario_id is None and arguments.get("mode") != "compact":
             return {"ok": True, **catalog, **projection}
 
@@ -523,6 +574,16 @@ class McpServer:
             result = {"product": catalog["product"], **projection}
             if verification:
                 verification = {"status": verification["status"]}
+        capabilities = [
+            c for c in catalog["capabilities"] if c["name"] in detail["capability_refs"]
+        ]
+        if brief:
+            return {
+                "ok": True,
+                **result,
+                "scenarios": [_brief_detail(detail, capabilities)],
+                "capabilities": capabilities,
+            }
         if verification and "comparisons" in verification:
             verification = {
                 **verification,
@@ -534,9 +595,7 @@ class McpServer:
             "ok": True,
             **result,
             "scenarios": [detail],
-            "capabilities": [
-                c for c in catalog["capabilities"] if c["name"] in detail["capability_refs"]
-            ],
+            "capabilities": capabilities,
             "verification": verification,
         }
 

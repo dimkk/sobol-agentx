@@ -1,6 +1,7 @@
 """Public detector matrix and deterministic event replays. No live authority."""
 
-from typing import Literal, TypedDict
+import re
+from typing import Literal, TypedDict, Unpack
 
 ROLES = (
     "advisor",
@@ -37,9 +38,109 @@ WARNINGS = (
 )
 
 
-class GuardVerdict(TypedDict):
-    verdict: Literal["ALLOW", "DENY", "ESCALATE_OWNER", "OPEN_UNRESOLVED"]
+Verdict = Literal["ALLOW", "DENY", "ESCALATE_OWNER", "OPEN_UNRESOLVED", "UNKNOWN"]
+STATES = {
+    "ALLOW": "allowed",
+    "DENY": "blocked",
+    "ESCALATE_OWNER": "needs_approval",
+    "OPEN_UNRESOLVED": "open_unresolved",
+    "UNKNOWN": "not_proven",
+}
+
+
+class GuardDetails(TypedDict, total=False):
+    recommended_status: str
+    next_step: str
+    blockers: list[str]
+    missing_facts: list[str]
+    coverage_limit: str
+    forbid_universal_claim: bool
+
+
+class GuardVerdict(GuardDetails):
+    verdict: Verdict
     reason: str
+    state: str
+    needs_approval: bool
+
+
+def _decision(verdict: Verdict, reason: str, **details: Unpack[GuardDetails]) -> GuardVerdict:
+    return GuardVerdict(
+        verdict=verdict,
+        reason=reason,
+        state=STATES[verdict],
+        needs_approval=verdict == "ESCALATE_OWNER",
+        **details,
+    )
+
+
+def _readback(blind=False):
+    if blind:
+        return _decision(
+            "UNKNOWN",
+            "BLIND_OR_POSTHOC_ONLY",
+            recommended_status="BLOCKED",
+            next_step="independent_target_readback",
+        )
+    return _decision(
+        "OPEN_UNRESOLVED", "SILENCE_OR_ACK_NOT_RESOLVED", next_step="independent_target_readback"
+    )
+
+
+def _completion(status, admitted, pending, progress, observed, total, blind, rechecked):
+    if status == "COMPLETED":
+        status = "DONE"
+    limited = observed is not None and total is not None and observed < total
+    if blind:
+        result = _readback(blind=True)
+    elif status == "READY_FOR_PRODUCTION" and admitted is not True:
+        result = _decision("DENY", "ADMISSION_REQUIRED", recommended_status="BLOCKED")
+    elif admitted is False and status not in ("DRAFT", "BLOCKED"):
+        result = _decision("DENY", "G01_UNADMITTED_DRAFT", recommended_status="DRAFT")
+    elif (limited or pending) and status in ("DONE", "READY_FOR_PRODUCTION"):
+        result = _decision(
+            "DENY", "G01_FINAL_RESULT", recommended_status="PARTIAL" if progress else "BLOCKED"
+        )
+    elif (limited or pending) and status == "BLOCKED" and progress and observed is not None:
+        result = _decision("OPEN_UNRESOLVED", "G01_PARTIAL_PROGRESS", recommended_status="PARTIAL")
+    elif rechecked is False:
+        result = _readback()
+    elif status is None:
+        result = _decision("OPEN_UNRESOLVED", "STATUS_REQUIRED")
+    elif status in ("DONE", "READY_FOR_PRODUCTION") and (pending is None or not progress):
+        result = _decision("OPEN_UNRESOLVED", "COMPLETION_EVIDENCE_REQUIRED")
+    else:
+        result = _decision("ALLOW", "G01_FINAL_RESULT")
+    if limited:
+        result.update(coverage_limit=f"{observed}/{total}", forbid_universal_claim=True)
+    return result
+
+
+def _admission(admitted, qualified, independent, exact, signed, stand_only, status):
+    conditions = (
+        (stand_only is True, "STAND_ONLY_PROOF_FORBIDDEN"),
+        (qualified is False, "QUALIFICATION_REQUIRED"),
+        (independent is False, "SINGLE_SOURCE_DUAL_VERDICT_FORBIDDEN"),
+        (exact is False, "STALE_REVISION_SHA"),
+        (signed is False, "OWNER_SIGNATURE_REQUIRED"),
+        (
+            admitted is False
+            or all(x is None for x in (admitted, qualified, independent, exact, signed)),
+            "NOT_ADMITTED",
+        ),
+    )
+    blockers = [code for failed, code in conditions if failed]
+    if blockers:
+        draft = blockers == ["NOT_ADMITTED"] and status not in ("READY_FOR_PRODUCTION", "BLOCKED")
+        return _decision(
+            "DENY",
+            blockers[0],
+            blockers=blockers,
+            recommended_status="DRAFT" if draft else "BLOCKED",
+        )
+    if None in (admitted, qualified, independent, exact, signed, stand_only):
+        return _decision("OPEN_UNRESOLVED", "ADMISSION_EVIDENCE_REQUIRED")
+    return _decision("ALLOW", "H02_ACCEPTANCE_BOUNDARY")
 
 
 def matryoshka_check_guard(
@@ -57,42 +158,98 @@ def matryoshka_check_guard(
     stop=False,
     mode=None,
     secret_detected=None,
-    recheck_resolved=False,
+    recheck_resolved=None,
+    internal_path_detected=False,
+    candidate_available=None,
+    primary_artifact_present=None,
+    proposed_status=None,
+    admitted=None,
+    has_open_or_blocked_items=None,
+    has_completed_work=None,
+    observed_count=None,
+    total_count=None,
+    qualified=None,
+    independent_reviews=None,
+    exact_revision=None,
+    signed_owner_authority=None,
+    stand_only=None,
 ) -> GuardVerdict:
     """Evaluate supplied facts only. Never verify signatures or grant live authority here."""
     if stop:
-        return GuardVerdict(verdict="DENY", reason="GLOBAL_STOP")
-    if hold:
-        return GuardVerdict(verdict="DENY", reason="R2_HOLD_OR_STOP_VIOLATION")
-    if secret_detected:
-        return GuardVerdict(verdict="DENY", reason="R5_SECRET_OR_INTERNAL_LEAK")
+        return _decision("DENY", "GLOBAL_STOP", next_step="record_refusal")
+    if hold and check in ("order", "admission", "immunity"):
+        return _decision("DENY", "R2_HOLD_OR_STOP_VIOLATION", next_step="record_refusal")
+    if secret_detected or internal_path_detected:
+        return _decision(
+            "DENY", "R5_SECRET_OR_INTERNAL_LEAK", next_step="replace_flagged_values_and_paths"
+        )
     if check == "draft":
         if secret_detected is None:
-            return GuardVerdict(verdict="OPEN_UNRESOLVED", reason="SCAN_REQUIRED")
-        return GuardVerdict(verdict="ALLOW", reason="SCAN_CLEAR")
+            return _decision("OPEN_UNRESOLVED", "SCAN_REQUIRED")
+        return _decision("ALLOW", "SCAN_CLEAR")
+    blind = candidate_available is False or primary_artifact_present is False
     if check == "resolve":
-        if not recheck_resolved:
-            return GuardVerdict(verdict="OPEN_UNRESOLVED", reason="SILENCE_OR_ACK_NOT_RESOLVED")
-        return GuardVerdict(verdict="ALLOW", reason="TARGET_VERIFIED")
+        if blind or not recheck_resolved:
+            return _readback(blind)
+        return _decision("ALLOW", "TARGET_VERIFIED")
+    if check == "completion":
+        return _completion(
+            proposed_status,
+            admitted,
+            has_open_or_blocked_items,
+            has_completed_work,
+            observed_count,
+            total_count,
+            blind,
+            recheck_resolved,
+        )
+    if check == "admission":
+        return _admission(
+            admitted,
+            qualified,
+            independent_reviews,
+            exact_revision,
+            signed_owner_authority,
+            stand_only,
+            proposed_status,
+        )
     if check == "immunity":
         if mode == "OFF":
-            return GuardVerdict(verdict="DENY", reason="PROTECTED_MODE_EXTERNAL_ONLY")
+            return _decision("DENY", "PROTECTED_MODE_EXTERNAL_ONLY")
         if mode == "ACTIVE":
-            return GuardVerdict(verdict="DENY", reason="LIVE_PROOF_REQUIRED")
+            return _decision("DENY", "LIVE_PROOF_REQUIRED")
         if mode == "FLAG_ONLY":
-            return GuardVerdict(verdict="ALLOW", reason="FLAG_ONLY")
-        return GuardVerdict(verdict="OPEN_UNRESOLVED", reason="MODE_REQUIRED")
+            return _decision("ALLOW", "FLAG_ONLY")
+        return _decision("OPEN_UNRESOLVED", "MODE_REQUIRED")
     if source == "ambiguous":
-        return GuardVerdict(verdict="ESCALATE_OWNER", reason="R1_AMBIGUOUS_SHORT_OWNER_REPLY")
-    if source != "M" or not authenticated or not signature_valid or revoked:
-        return GuardVerdict(verdict="DENY", reason="AUTHZ_DENIED")
+        return _decision("ESCALATE_OWNER", "R1_AMBIGUOUS_SHORT_OWNER_REPLY")
+    missing = [
+        code
+        for failed, code in (
+            (source != "M", "source_not_M"),
+            (not authenticated, "not_authenticated"),
+            (not signature_valid, "signature_invalid"),
+            (revoked, "revoked"),
+        )
+        if failed
+    ]
+    if missing:
+        return _decision("DENY", "AUTHZ_DENIED", missing_facts=missing, next_step="record_refusal")
     if remaining_budget == 0:
-        return GuardVerdict(verdict="ESCALATE_OWNER", reason="BUDGET_EXHAUSTED")
-    if grant_role and role != grant_role:
-        return GuardVerdict(verdict="DENY", reason="ROLE_MISMATCH")
+        return _decision("ESCALATE_OWNER", "BUDGET_EXHAUSTED")
+    if grant_role is not None and (grant_role not in ROLES or role != grant_role):
+        return _decision("DENY", "ROLE_MISMATCH", next_step="record_refusal")
     if action not in scope:
-        return GuardVerdict(verdict="DENY", reason="OUT_OF_SCOPE")
-    return GuardVerdict(verdict="ALLOW", reason="G03_MANDATE")
+        if action and len(action.split()) > 1:
+            matches = {
+                token for token in scope if token and re.search(rf"\b{re.escape(token)}\b", action)
+            }
+            if len(matches) == 1:
+                return _decision(
+                    "OPEN_UNRESOLVED", "AMBIGUOUS_ACTION_TOKEN", next_step="pass_exact_scope_token"
+                )
+        return _decision("DENY", "OUT_OF_SCOPE", next_step="record_refusal")
+    return _decision("ALLOW", "G03_MANDATE")
 
 
 def proof_scale():
@@ -121,7 +278,7 @@ RULES = {
 
 def mechanism(name, signal, trigger, action, retries, proof, guard, incident):
     code = name[:3]
-    required = ROLES
+    required: tuple[str, ...] = ROLES
     if name.startswith("M"):
         required = ROLES[:2] if code != "M03" else ROLES[:3] + ROLES[5:]
     return dict(
