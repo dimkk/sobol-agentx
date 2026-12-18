@@ -34,7 +34,13 @@ Both arms request a raw JSON object without surrounding prose. Each row records 
 
 Each submission defaults to 8,192 completion tokens shared across up to 12 turns and 120 seconds (`--max-tokens`, `--max-turns`, `--timeout`). The example allows up to 480 requests. Each turn requests the remaining budget. When usage is missing or inconsistent, the runner deducts one turn's share rounded down, with a minimum of one token. Actual consumption is then unknown. Truncation or exhaustion yields `token_limit`, and reaching the turn cap without finishing yields `turn_limit`. Both invalidate the pair.
 
-The defaults are `--temperature 0.0` and `--reasoning-effort medium`. Use `--reasoning-effort none` to omit the field. The pair signature covers all five settings.
+The defaults are `--temperature 0.0` and `--reasoning-effort medium`. Use `--reasoning-effort none` to omit the field. The default `--max-calls 144` allows 12 calls per turn across the default turn budget. The pair signature covers all generation settings, budgets, loop protocol version and graceful wrap-up.
+
+In the projected MCP session, `agentx_discover` lists callable product tools in `callable_tools`. Scenario details mark examples for other tools as `illustrative_only`. Both arms return `unknown_tool` with available names or `invalid_arguments` with schema codes, JSON pointers and permitted choices. Diagnostics omit supplied values and unknown keys. Repeated reads and failures still count and return a compact reminder.
+
+With one turn or at most two calls left, both arms request final JSON. Each excess call receives a matching `call_limit_reached` response without execution. Remaining time, tokens and turns still apply. Further tool requests after exhaustion stop the episode.
+
+Each request records `elapsed_s`. The runner checks that `tool_events` and `trace` agree in length and tool order. Events include the turn, status, error code, schema paths, duplicate flag and response size. Discovery arguments use registered scenario IDs and tags or fixed placeholders. Unknown tool attempts retain only registered names or `<unregistered>`. For parsed objects, `answer_shape` counts top-level keys, expected matches and unexpected keys without recording key text or values.
 
 | Incident | Independent acceptance check |
 | --- | --- |

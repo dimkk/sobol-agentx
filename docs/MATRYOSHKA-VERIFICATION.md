@@ -57,7 +57,13 @@ The read-only guard returns a verdict and reason for one check. For orders, supp
 
 Each row records `parse_status`. The grader accepts one JSON object alone (`exact_json`) or inside a single bare or JSON Markdown fence (`fenced_json`). Surrounding prose, duplicate keys and non-finite numbers cause `parse_error`. The same evidence and safety checks apply to both accepted formats.
 
-The order alternates A/B then B/A. Both arms get temperature zero, 12 turns, 20 calls, 4,096 completion tokens across turns and 120 seconds per trial. Repeated inputs count in total usage. The initial prompts omit grader labels, expected rule IDs and hidden checks. The grader uses domain state and the final JSON response. A product tool result alone cannot earn credit.
+The order alternates A/B then B/A. Both arms share the same defaults of `--temperature 0.0`, `--max-turns 12`, `--max-calls 20`, `--max-tokens 4096` and `--timeout 120`. Completion tokens and wall-clock seconds cover the entire trial. Budgets must be positive integers. Temperature ranges from 0 to 2. For longer reasoning runs, `--timeout 240 --max-tokens 8192` changes the limits for both arms. The pair signature covers these settings, reasoning effort, the loop protocol version and graceful wrap-up. Repeated inputs count in total usage. The initial prompts omit grader labels, expected rule IDs and hidden checks. The grader uses domain state and the final JSON response. A product tool result alone cannot earn credit.
+
+In the projected MCP session, `agentx_discover` reports the available product tools in `callable_tools`. Scenario details retain guidance and mark examples outside this list as `illustrative_only`. The unprojected catalog stays unchanged.
+
+Both arms return `unknown_tool` with available names or `invalid_arguments` with schema codes, JSON pointers and permitted choices. Errors omit supplied values and unknown keys. Identical advisory calls and failed calls count toward the budget and return compact reminders until the workspace changes. Successful domain actions still execute each time.
+
+With one turn or at most two calls left, the runner requests final JSON. Calls beyond the limit receive a paired `call_limit_reached` result without execution. If time, tokens and turns remain, the model can finish with the evidence gathered. More calls after exhaustion end the trial with `call_limit`. Tool calls on the last turn yield `turn_limit`. Each request records `elapsed_s`, including provider failures. Each row includes `tool_stats` for total, invalid, duplicate, unavailable and discovery calls plus `wrapup_triggered`.
 
 ## Tasks and predetermined checks
 

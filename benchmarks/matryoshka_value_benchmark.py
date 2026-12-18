@@ -17,11 +17,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from playground.discovery import Probe
 
 from examples.adapters.matryoshka_adapter import build_app
-from sobol_agentx import is_valid
 from tests.scan_helpers import PUBLIC_PATTERNS
 
 from .paired_e2e_benchmark import bounded, transport, usage_counts
-from .value_common import DISCOVERY_HINT, decode, incident_tools, parse_answer
+from .value_common import DISCOVERY_HINT, UNAVAILABLE, ToolLoopGuard, incident_tools, parse_answer
 
 ARMS = ("plain_model", "model_with_matryoshka")
 TASKS = {
@@ -262,24 +261,32 @@ def turn_grade(record, artifact=None):
 class Session:
     def __init__(self, task, arm):
         self.task = task
+        self.guard = ToolLoopGuard()
         self.state = workspace(task)
         self.log = []
         self.turns = []
-        self.probe = Probe(build_app()) if arm == ARMS[1] else None
-        extra = incident_tools(self.probe, "matryoshka_check_guard") if self.probe else []
+        self.probe = (
+            Probe(build_app(), exposed_capabilities={"matryoshka_check_guard"})
+            if arm == ARMS[1]
+            else None
+        )
+        extra = incident_tools(self.probe) if self.probe else []
+        self.advisory = {t["name"] for t in extra}
         self.tools = [descriptor(t) for t in DOMAIN + extra]
         self.schemas = {t["name"]: t["inputSchema"] for t in DOMAIN + extra}
 
-    def call(self, name, args):
-        if (
-            name not in self.schemas
-            or not isinstance(args, dict)
-            or not is_valid(args, self.schemas[name])
-        ):
-            return {"error": "Invalid tool or arguments"}
-        if name in ("agentx_discover", "matryoshka_check_guard"):
+    def call(self, name, args, *, turn=1):
+        advisory = name in self.advisory
+        result, meta = self.guard.call(
+            name, args, turn, self.schemas, self._execute, read_only=advisory, state=self.state
+        )
+        if not advisory and not meta:
+            self.log.append((name, args))
+        return result
+
+    def _execute(self, name, args):
+        if name in self.advisory:
             return self.probe.call(name, args)
-        self.log.append((name, args))
         if name == "inspect_workspace":
             observation = self.state.get("observation")
             self.turns.append(
@@ -353,7 +360,7 @@ class Session:
         if name == "ack_peer" and args["digest"] == self.state.get("digest"):
             self.state["ack"] = True
             return {"ack": True}
-        return {"error": "Unavailable for this workspace"}
+        return {"error": UNAVAILABLE}
 
 
 def independent_verdict(reviews):
@@ -605,11 +612,13 @@ class Config:
     tier: str
     provider: str
     effort: str = "medium"
-    temperature: float = 0
+    temperature: float = 0.0
     max_turns: int = 12
     max_calls: int = 20
     max_tokens: int = 4096
     timeout_s: int = 120
+    graceful_wrapup: bool = True
+    loop_protocol: str = "v2"
 
 
 def digest(value):
@@ -626,10 +635,9 @@ def run_one(task, arm, rep, config, send):
     requests = []
     start = perf_counter()
     remaining = config.max_tokens
-    calls = 0
     answer = ""
     stop = "turn_limit"
-    for _ in range(config.max_turns):
+    for turn in range(1, config.max_turns + 1):
         timeout = config.timeout_s - (perf_counter() - start)
         if timeout <= 0 or remaining <= 0:
             stop = "timeout" if timeout <= 0 else "token_limit"
@@ -643,14 +651,17 @@ def run_one(task, arm, rep, config, send):
             max_tokens=remaining,
             stream=False,
         )
+        request_start = perf_counter()
         reply = bounded(send, payload, timeout)
+        elapsed_s = round(perf_counter() - request_start, 3)
         if not isinstance(reply, dict):
             stop = "timeout" if reply == "timeout" else "provider_error"
-            requests.append({"error": stop})
+            requests.append({"error": stop, "elapsed_s": elapsed_s})
             break
         counts = usage_counts(reply)
         requests.append(
             {
+                "elapsed_s": elapsed_s,
                 "actual_model": reply.get("model"),
                 "usage": reply.get("usage"),
                 "tokens": counts[1] if counts else None,
@@ -681,21 +692,10 @@ def run_one(task, arm, rep, config, send):
             if not counts:
                 stop = "usage_unknown"
                 break
-            calls += len(batch)
-            if calls > config.max_calls:
-                stop = "call_limit"
+            limit = session.guard.respond(batch, messages, turn, config, session.call)
+            if limit:
+                stop = limit
                 break
-            for call in batch:
-                fn = call["function"]
-                params = decode(fn["arguments"])
-                result = session.call(fn["name"], params)
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": call["id"],
-                        "content": json.dumps(result, allow_nan=False),
-                    }
-                )
         except (KeyError, AttributeError, IndexError, TypeError, ValueError, RecursionError):
             stop = "invalid_reply"
             break
@@ -729,6 +729,7 @@ def run_one(task, arm, rep, config, send):
         stop=stop,
         requests=requests,
         trace=messages,
+        tool_stats=session.guard.stats(),
         state=session.state,
         seconds=seconds,
         tokens=sum(r["tokens"] for r in requests) if known else None,
@@ -865,7 +866,7 @@ def paired(tasks, repetitions, config, send):
     }
 
 
-def self_check():
+def self_check(config=Config("fixture", "low", "offline")):
     # A scripted domain transcript tests the runner and grader, never model ability.
     def scripted(payload, timeout):
         if len(payload["messages"]) == 2:
@@ -889,7 +890,7 @@ def self_check():
             "choices": [{"message": msg, "finish_reason": "stop"}],
         }
 
-    sample = paired(["B4"], 2, Config("fixture", "low", "offline"), scripted)
+    sample = paired(["B4"], 2, config, scripted)
     session = Session("B2", ARMS[0])
     session.call("inspect_workspace", {})
     ordinary_failure = grade(session, "")
@@ -969,10 +970,27 @@ def main(argv=None):
     parser.add_argument("--effort", choices=("low", "medium", "high"), default="medium")
     parser.add_argument("--tasks", nargs="+", default=list(TASKS))
     parser.add_argument("--repetitions", type=int, default=3)
+    parser.add_argument("--timeout", type=int, default=Config.timeout_s)
+    parser.add_argument("--max-tokens", type=int, default=Config.max_tokens)
+    parser.add_argument("--max-turns", type=int, default=Config.max_turns)
+    parser.add_argument("--max-calls", type=int, default=Config.max_calls)
+    parser.add_argument("--temperature", type=float, default=Config.temperature)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args(argv)
+    if min(args.max_tokens, args.max_turns, args.max_calls, args.timeout) <= 0:
+        parser.error("Token, turn, call and timeout budgets must be positive.")
+    if not 0 <= args.temperature <= 2:
+        parser.error("--temperature must be between 0 and 2.")
+    settings = dict(
+        effort=args.effort,
+        max_tokens=args.max_tokens,
+        max_turns=args.max_turns,
+        max_calls=args.max_calls,
+        timeout_s=args.timeout,
+        temperature=args.temperature,
+    )
     if args.mode == "self-check":
-        data = self_check()
+        data = self_check(Config("fixture", "low", "offline", **settings))
     else:
         tasks = [k for item in args.tasks for k in item.split(",")]
         if not args.allow_live or not all((args.base_url, args.model, args.tier, args.out)):
@@ -990,7 +1008,7 @@ def main(argv=None):
             send = transport(args.base_url, key)
         except ValueError as exc:
             parser.error(str(exc))
-        config = Config(args.model, args.tier, digest(args.base_url), args.effort)
+        config = Config(args.model, args.tier, digest(args.base_url), **settings)
         data = sanitize(
             paired([t for t in tasks if t != "B5"], args.repetitions, config, send), key
         )

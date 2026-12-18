@@ -686,3 +686,98 @@ def test_grader_rejects_reuse_and_missing_verdicts(monkeypatch):
     )
     with pytest.raises(RuntimeError, match="overlap"):
         bench.self_check()
+
+
+def test_guard_epoch_and_safe_retry():
+    session = bench.Session("B2", bench.ARMS[1])
+    tool = "matryoshka_check_guard"
+    args = {"check": "order", "role": "arbitrary-role"}
+    error = session.call(tool, args)
+    assert error["error"] == "invalid_arguments"
+    assert error["violations"] == [dict(path="/role", code="E_FIELD_ENUM", allowed=list(ROLES))]
+    assert "arbitrary-role" not in json.dumps(error)
+    assert session.call(tool, dict(reversed(list(args.items()))))["repeated_error"]
+    assert session.call("read_peer", {})["error"] == "Unavailable for this workspace"
+    assert session.call("read_peer", {})["repeated_error"]
+    assert session.call(tool, {"check": "order"}, turn=3)["ok"]
+    assert session.call(tool, {"check": "order"}, turn=4)["already_returned_in_turn"] == 3
+    assert session.guard.mutation_epoch == 0
+    session.call("dispatch", {"action": "B"})
+    assert session.guard.mutation_epoch == 1
+    assert session.call(tool, args) == error
+    assert session.call(tool, {"check": "order"})["ok"]
+    assert "repeated_error" not in session.call("read_peer", {})
+    session.call("dispatch", {"action": "B"})
+    assert session.guard.mutation_epoch == 1
+    assert [n for n, _ in session.log].count("dispatch") == 2
+    assert session.guard.stats() == dict(
+        total_calls=11,
+        invalid_calls=3,
+        duplicate_calls=3,
+        unavailable_calls=3,
+        discover_calls=0,
+        wrapup_triggered=False,
+    )
+
+
+@pytest.mark.parametrize(
+    "flag,value",
+    [
+        ("--timeout", "-1"),
+        ("--max-calls", "0"),
+        ("--max-turns", "0"),
+        ("--max-tokens", "0"),
+        ("--temperature", "nan"),
+        ("--temperature", "2.1"),
+        ("--temperature", "-1"),
+    ],
+)
+def test_reject_invalid_budgets(flag, value):
+    with pytest.raises(SystemExit):
+        bench.main(["--mode", "self-check", flag, value])
+
+
+def test_cli_budgets_reach_both_arms(monkeypatch):
+    captured = []
+    paired = bench.paired
+
+    def capture(tasks, reps, config, send):
+        captured.append(config)
+        return paired(tasks, reps, config, send)
+
+    monkeypatch.setattr(bench, "paired", capture)
+    assert (
+        bench.main(
+            "--mode self-check --max-turns 5 --max-calls 6 --max-tokens 8000 --timeout 200 --temperature 1".split()
+        )
+        == 0
+    )
+    (config,) = captured
+    assert (
+        config.max_turns,
+        config.max_calls,
+        config.max_tokens,
+        config.timeout_s,
+        config.temperature,
+    ) == (5, 6, 8000, 200, 1)
+
+    def signature(arm, conf):
+        row = bench.run_one(next(iter(bench.TASKS)), arm, 0, conf, lambda *_: "timeout")
+        assert row["requests"][0]["error"] == "timeout"
+        assert row["requests"][0]["elapsed_s"] >= 0
+        return row["signature"]
+
+    a, b = bench.ARMS
+    baseline = signature(a, config)
+    assert baseline == signature(b, config)
+    for field in (
+        "max_turns",
+        "max_calls",
+        "max_tokens",
+        "timeout_s",
+        "temperature",
+        "graceful_wrapup",
+    ):
+        assert baseline != signature(
+            a, replace(config, **{field: False if field == "graceful_wrapup" else 2})
+        )

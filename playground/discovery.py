@@ -37,11 +37,16 @@ def size(value):
 
 
 class Probe:
-    def __init__(self, target, view="agentx", caller=None):
+    def __init__(self, target, view="agentx", caller=None, exposed_capabilities=None):
         if view not in ("agentx", "baseline"):
             raise ValueError("Invalid view")
         self.view = view
-        self.client = target if hasattr(target, "list_tools") else InMemoryMcpClient(target)
+        if hasattr(target, "list_tools"):
+            if exposed_capabilities is not None:
+                raise ValueError("Configure the projection on the existing client")
+            self.client = target
+        else:
+            self.client = InMemoryMcpClient(target, exposed_capabilities=exposed_capabilities)
         self.app = getattr(getattr(self.client, "server", None), "app", None)
         self.caller = caller
         self.trace = []
