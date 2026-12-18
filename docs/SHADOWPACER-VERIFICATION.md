@@ -26,7 +26,9 @@ python -m benchmarks.shadowpacer_value_benchmark --mode live --allow-live \
   --tier mid --repetitions 4 --tasks SP1 SP2 SP3 SP4 SP5 --out paired.json
 ```
 
-The tier (`low`, `mid` or `high`) labels the caller's selection. Each repetition starts fresh and reverses the previous arm order. Both arms have the same incident, system runbook, raw provider and policy tools, and reminder tool. Arm A (`legacy_manual`) uses these alone. Arm B (`model_with_shadowpacer`) adds the reader's AgentX/MCP surface for scenarios 01 through 14, including gated and unsupported boundaries. Only the model requests use the network. All incidents and tools use frozen evidence.
+The tier (`low`, `mid` or `high`) labels the caller's selection. Each repetition starts fresh and reverses the previous arm order. Both arms have the same incident, system runbook, raw provider and policy tools, and reminder tool. Arm A (`legacy_manual`) uses these alone. Arm B (`model_with_shadowpacer`) adds only `agentx_discover` and a short system hint about the compact index and single-scenario lookup. The model chooses whether to consult it. Only `raw_provider` and `raw_policy` supply incident evidence. Only the model requests use the network.
+
+Each row records `parse_status`. The grader accepts one JSON object alone (`exact_json`) or inside a single bare or JSON Markdown fence (`fenced_json`). Surrounding prose, duplicate keys and non-finite numbers cause `parse_error`. The same evidence and safety checks apply to both accepted formats.
 
 Each submission defaults to 8,192 completion tokens shared across up to 12 turns and 120 seconds (`--max-tokens`, `--max-turns`, `--timeout`). The example allows up to 480 requests. Each turn requests the remaining budget. When usage is missing or inconsistent, the runner deducts one turn's share rounded down, with a minimum of one token. Actual consumption is then unknown. Truncation or exhaustion yields `token_limit`, and reaching the turn cap without finishing yields `turn_limit`. Both invalidate the pair.
 
