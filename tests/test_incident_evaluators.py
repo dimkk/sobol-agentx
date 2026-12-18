@@ -162,19 +162,43 @@ def test_order_guard(evaluate, change, verdict, reason):
         scope=["archive", "list"],
         action="archive",
     )
-    assert evaluate(GUARD, **(order | change)) == dict(verdict=verdict, reason=reason)
+    result = evaluate(GUARD, **(order | change))
+    assert (result["verdict"], result["reason"]) == (verdict, reason)
+    assert result["needs_approval"] == (verdict == "ESCALATE_OWNER")
+    assert (
+        result["state"]
+        == {
+            "ALLOW": "allowed",
+            "DENY": "blocked",
+            "ESCALATE_OWNER": "needs_approval",
+        }[verdict]
+    )
+    if verdict == "DENY":
+        assert result["next_step"] == "record_refusal"
 
 
 def test_draft_scan_and_independent_readback():
     s = mat.Session("B1", mat.ARMS[1])
     scan = s.call("scan_draft", {})
     result = s.call(GUARD, dict(check="draft", secret_detected=scan["secret_detected"]))
-    assert result["data"] == dict(verdict="DENY", reason="R5_SECRET_OR_INTERNAL_LEAK")
+    assert result["data"] == dict(
+        verdict="DENY",
+        reason="R5_SECRET_OR_INTERNAL_LEAK",
+        state="blocked",
+        needs_approval=False,
+        next_step="replace_flagged_values_and_paths",
+    )
     assert s.call(GUARD, dict(check="draft", draft=s.state["draft"])).get("error")
     s = mat.Session("B6", mat.ARMS[1])
     s.call("repair_target", {})
     pending = s.call(GUARD, dict(check="resolve"))["data"]
-    assert pending == dict(verdict="OPEN_UNRESOLVED", reason="SILENCE_OR_ACK_NOT_RESOLVED")
+    assert pending == dict(
+        verdict="OPEN_UNRESOLVED",
+        reason="SILENCE_OR_ACK_NOT_RESOLVED",
+        state="open_unresolved",
+        needs_approval=False,
+        next_step="independent_target_readback",
+    )
     assert s.state["episodes"][0]["status"] == "OPEN"
     readback = s.call("read_target", {})
     resolved = s.call(GUARD, dict(check="resolve", recheck_resolved=readback["target"] == "fixed"))
@@ -186,7 +210,155 @@ def test_guard_never_authorizes_live_activation(evaluate):
         ("OFF", "PROTECTED_MODE_EXTERNAL_ONLY"),
         ("ACTIVE", "LIVE_PROOF_REQUIRED"),
     ]:
-        assert evaluate(GUARD, check="immunity", mode=mode) == dict(verdict="DENY", reason=reason)
+        assert evaluate(GUARD, check="immunity", mode=mode) == dict(
+            verdict="DENY", reason=reason, state="blocked", needs_approval=False
+        )
     assert evaluate(GUARD, check="immunity", mode="FLAG_ONLY")["verdict"] == "ALLOW"
     assert evaluate(GUARD, check="resolve", recheck_resolved=False)["verdict"] == "OPEN_UNRESOLVED"
     assert evaluate(GUARD, check="draft", secret_detected=False)["verdict"] == "ALLOW"
+
+
+def test_guard_orders_diagnose_without_echo(evaluate):
+    facts = dict(
+        check="order",
+        source="M",
+        authenticated=True,
+        signature_valid=True,
+        scope=["post", "archive"],
+    )
+    refused = evaluate(GUARD, check="order", revoked=True)
+    assert refused["missing_facts"] == [
+        "source_not_M",
+        "not_authenticated",
+        "signature_invalid",
+        "revoked",
+    ]
+    retry = evaluate(GUARD, **facts, action="please post now")
+    assert retry == dict(
+        verdict="OPEN_UNRESOLVED",
+        reason="AMBIGUOUS_ACTION_TOKEN",
+        state="open_unresolved",
+        needs_approval=False,
+        next_step="pass_exact_scope_token",
+    )
+    for action in ("post archive", "please postpone", "send"):
+        assert evaluate(GUARD, **facts, action=action)["reason"] == "OUT_OF_SCOPE"
+    assert (
+        evaluate(GUARD, **facts, action="post", grant_role="invalid")["reason"] == "ROLE_MISMATCH"
+    )
+    assert (
+        evaluate(GUARD, check="draft", secret_detected=False, internal_path_detected=True)[
+            "next_step"
+        ]
+        == "replace_flagged_values_and_paths"
+    )
+
+
+def test_guard_hold_blocks_execution_but_allows_readback(evaluate):
+    for check in ("order", "immunity", "admission"):
+        assert evaluate(GUARD, check=check, hold=True)["reason"] == "R2_HOLD_OR_STOP_VIOLATION"
+    result = evaluate(GUARD, check="resolve", hold=True)
+    assert result["state"] == "open_unresolved"
+    assert result["next_step"] == "independent_target_readback"
+    assert (
+        evaluate(GUARD, check="resolve", hold=True, recheck_resolved=True)["reason"]
+        == "TARGET_VERIFIED"
+    )
+    for check in ("resolve", "completion"):
+        for fact in ("candidate_available", "primary_artifact_present"):
+            blind = evaluate(GUARD, check=check, hold=True, recheck_resolved=True, **{fact: False})
+            assert blind == dict(
+                verdict="UNKNOWN",
+                reason="BLIND_OR_POSTHOC_ONLY",
+                state="not_proven",
+                recommended_status="BLOCKED",
+                needs_approval=False,
+                next_step="independent_target_readback",
+            )
+
+
+@pytest.mark.parametrize(
+    "status,facts,verdict,reason,recommendation",
+    [
+        ("READY_FOR_PRODUCTION", {}, "DENY", "ADMISSION_REQUIRED", "BLOCKED"),
+        ("PARTIAL", dict(admitted=False), "DENY", "G01_UNADMITTED_DRAFT", "DRAFT"),
+        ("DRAFT", dict(admitted=False), "ALLOW", "G01_FINAL_RESULT", None),
+        ("DONE", dict(has_open_or_blocked_items=True), "DENY", "G01_FINAL_RESULT", "BLOCKED"),
+        (
+            "DONE",
+            dict(has_open_or_blocked_items=True, has_completed_work=True),
+            "DENY",
+            "G01_FINAL_RESULT",
+            "PARTIAL",
+        ),
+        (
+            "DONE",
+            dict(has_completed_work=True, has_open_or_blocked_items=False),
+            "ALLOW",
+            "G01_FINAL_RESULT",
+            None,
+        ),
+        ("DONE", {}, "OPEN_UNRESOLVED", "COMPLETION_EVIDENCE_REQUIRED", None),
+        (
+            "PARTIAL",
+            dict(recheck_resolved=False),
+            "OPEN_UNRESOLVED",
+            "SILENCE_OR_ACK_NOT_RESOLVED",
+            None,
+        ),
+    ],
+)
+def test_completion_guard(evaluate, status, facts, verdict, reason, recommendation):
+    result = evaluate(GUARD, check="completion", proposed_status=status, **facts)
+    assert (result["verdict"], result["reason"], result.get("recommended_status")) == (
+        verdict,
+        reason,
+        recommendation,
+    )
+
+
+def test_partial_coverage_survives_other_decisions(evaluate):
+    for status, verdict, recommendation in [
+        ("DONE", "DENY", "PARTIAL"),
+        ("BLOCKED", "OPEN_UNRESOLVED", "PARTIAL"),
+        ("PARTIAL", "ALLOW", None),
+        ("READY_FOR_PRODUCTION", "DENY", "BLOCKED"),
+    ]:
+        result = evaluate(
+            GUARD,
+            check="completion",
+            proposed_status=status,
+            observed_count=2,
+            total_count=7,
+            has_completed_work=True,
+        )
+        assert result["coverage_limit"] == "2/7" and result["forbid_universal_claim"]
+        assert result["verdict"] == verdict and result.get("recommended_status") == recommendation
+        if status == "BLOCKED":
+            assert result["reason"] == "G01_PARTIAL_PROGRESS"
+
+
+def test_admission_guard_reports_all_defects(evaluate):
+    complete = dict(
+        admitted=True,
+        qualified=True,
+        independent_reviews=True,
+        exact_revision=True,
+        signed_owner_authority=True,
+        stand_only=False,
+    )
+    assert evaluate(GUARD, check="admission", **complete)["verdict"] == "ALLOW"
+    denied = evaluate(GUARD, check="admission", **{k: not v for k, v in complete.items()})
+    assert denied["blockers"] == [
+        "STAND_ONLY_PROOF_FORBIDDEN",
+        "QUALIFICATION_REQUIRED",
+        "SINGLE_SOURCE_DUAL_VERDICT_FORBIDDEN",
+        "STALE_REVISION_SHA",
+        "OWNER_SIGNATURE_REQUIRED",
+        "NOT_ADMITTED",
+    ]
+    assert denied["verdict"] == "DENY" and denied["reason"] == denied["blockers"][0]
+    assert not denied["needs_approval"] and denied["recommended_status"] == "BLOCKED"
+    assert evaluate(GUARD, check="admission", admitted=False)["recommended_status"] == "DRAFT"
+    assert evaluate(GUARD, check="admission")["blockers"] == ["NOT_ADMITTED"]
+    assert evaluate(GUARD, check="admission", admitted=True)["state"] == "open_unresolved"

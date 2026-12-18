@@ -62,7 +62,7 @@ def test_unknown_scenario_only_lists_visible_ids():
 @pytest.mark.parametrize(
     "bench,task,checks,budget",
     [
-        (mat, "B3", ["matryoshka_check_guard"], 1792),
+        (mat, "B3", ["matryoshka_check_guard"], 1450),
         (pacer, "SP3", ["sp_audit_usage_and_cost", "sp_check_route_and_policy"], 3072),
     ],
 )
@@ -124,8 +124,8 @@ def test_row_diagnostics(bench, task, config, status):
             t["function"] for t in payload["tools"] if t["function"]["name"] == "agentx_discover"
         )
         assert "agentx_discover" in system
-        assert '{"mode":"brief"}' in system and "scenario_id" not in system
-        assert '{"mode":"brief","scenario_id":"..."}' in discovery["description"]
+        assert '{"mode":"brief","scenario_id":"..."}' in system
+        assert '{"mode":"brief"}' in discovery["description"]
         assert "callable_tools" in discovery["description"]
         content = {"exact_json": "{}", "fenced_json": "```json\n{}\n```", "parse_error": "invalid"}[
             status
@@ -343,3 +343,23 @@ def test_token_wrapup_and_signature(bench, config, tool):
     assert pair(replace(config, max_tokens=2048), 768) != signature
     assert pair(replace(config, graceful_wrapup=False), 500) != signature
     assert pair(replace(config, loop_protocol="v2"), 500) != signature
+
+
+def test_brief_budget_and_guard_wire_schema():
+    from jsonschema import Draft202012Validator
+
+    session = mat.Session("B3", mat.ARMS[1])
+    overview = session.call("agentx_discover", {"mode": "brief"})
+    assert size(overview) <= 1100 and size(overview["policies"]) <= 780
+    detail = session.call("agentx_discover", {"mode": "brief", "scenario_id": "create_matryoshka"})
+    assert size(detail) <= 1200 and "examples" not in detail["scenarios"][0]
+    wire = session.tools[-1]["function"]["parameters"]
+    schema = session.schemas["matryoshka_check_guard"]
+    Draft202012Validator.check_schema(wire)
+    validate = Draft202012Validator(wire).is_valid
+    for name in schema["properties"]:
+        for value in (True, False, 0, -1, 2, "order", "DRAFT", "keeper", ["item"], None):
+            args = {"check": "order", name: value}
+            assert validate(args) == Draft202012Validator(schema).is_valid(args)
+    for extra in ("bad", "is_hold", "hold_extra", "hold\n"):
+        assert not validate({"check": "order", extra: True})

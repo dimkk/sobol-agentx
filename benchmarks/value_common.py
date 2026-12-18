@@ -13,12 +13,9 @@ from sobol_agentx.schema import validate_document
 
 from .paired_e2e_benchmark import reject_constant
 
-DISCOVERY_GUIDANCE = (
-    'Use {"mode":"brief"} first or {"mode":"brief","scenario_id":"..."} for detail. '
-    "Call only callable_tools."
-)
+DISCOVERY_GUIDANCE = 'Use {"mode":"brief"} first. Call only callable_tools.'
 DISCOVERY_HINT = (
-    '\nOptional guidance: agentx_discover({"mode":"brief"}) and read-only checks. '
+    '\nOptional agentx_discover({"mode":"brief","scenario_id":"..."}) for detail and read-only checks. '
     "Examples are not incident evidence."
 )
 
