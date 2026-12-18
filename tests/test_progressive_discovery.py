@@ -1,11 +1,13 @@
 """Offline discovery, treatment symmetry and submission format regressions."""
 
 import json
+from dataclasses import replace
 
 import pytest
 from benchmarks import matryoshka_value_benchmark as mat
 from benchmarks import shadowpacer_value_benchmark as pacer
-from playground.discovery import Probe, size
+from benchmarks.value_common import validate_tool_call
+from playground.discovery import AX, Probe, size
 
 
 @pytest.mark.parametrize("build", [mat.build_app, pacer.build_app])
@@ -142,3 +144,124 @@ def test_row_diagnostics(bench, task, config, status):
         assert not row["accepted"] and pacer.reconciled(row)
     else:
         assert row["outcome_verdict"] == "NOT_PROVEN"
+
+
+@pytest.mark.parametrize("names", [[], ["quota_forecast"], ["sp_check_route_and_policy"]])
+def test_projection_is_session_local(names):
+    app = pacer.build_app()
+    default = Probe(app)
+    original = default.call("agentx_discover", {})
+    probe = Probe(app, exposed_capabilities=names)
+    assert {t["name"] for t in probe.tools()} - AX == set(names)
+    full = probe.call("agentx_discover", {})
+    compact = probe.call("agentx_discover", {"mode": "compact"})
+    assert full["callable_tools"] == compact["callable_tools"] == names
+    assert [c["name"] for c in full["capabilities"]] == names
+    if names:
+        assert [c["name"] for c in full["capability_index"]["capabilities"]] == names
+    else:
+        assert "capability_index" not in full
+    assert probe.call("accepted_result_cost", {})["code"] == "E_TOOL_NOT_FOUND"
+    scenario = next(
+        s
+        for s in app.scenarios.all()
+        if s.examples and s.examples[0].input.get("tool") == "quota_forecast"
+    )
+    args = {"scenario_id": scenario.id}
+    detail = probe.call("agentx_discover", args)
+    assert detail["callable_tools"] == names
+    assert {c["name"] for c in detail["capabilities"]} == set(names).intersection(
+        scenario.capability_refs
+    )
+    example = detail["scenarios"][0]["examples"][0]
+    assert example.get("illustrative_only", False) == ("quota_forecast" not in names)
+    assert (
+        "illustrative_only"
+        not in default.call("agentx_discover", args)["scenarios"][0]["examples"][0]
+    )
+    assert default.call("agentx_discover", {}) == original
+
+
+def test_schema_diagnostics_only_contain_declared_names_and_indices():
+    schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["field"],
+        "properties": {
+            "field": {"type": "string"},
+            "a/b~": {"type": "array", "items": {"enum": ["x", "y"]}},
+        },
+    }
+    marker = "arbitrary-model-value"
+    error, meta = validate_tool_call(
+        "read", {marker: marker, "a/b~": [marker] * 10}, {"read": schema}
+    )
+    assert marker not in json.dumps([error, meta])
+    assert len(error["violations"]) == 5
+    assert meta["invalid_paths"] == [v["path"] for v in error["violations"]]
+    extra, required, enum = error["violations"][:3]
+    assert extra["allowed_properties"] == ["a/b~", "field"]
+    assert required["required"] == ["field"]
+    assert enum == dict(code="E_FIELD_ENUM", path="/a~1b~0/0", allowed=["x", "y"])
+    error, meta = validate_tool_call("read", [marker], {"read": schema})
+    assert error["violations"] == [dict(code="E_FIELD_TYPE", path="/", expected="object")]
+    assert meta == dict(error_code="INVALID_ARGUMENTS", invalid_paths=["/"])
+
+
+@pytest.mark.parametrize(
+    "bench,config,tool",
+    [
+        (mat, mat.Config("fixture", "low", "offline"), "inspect_workspace"),
+        (pacer, pacer.Config("fixture", "low"), "raw_policy"),
+    ],
+)
+@pytest.mark.parametrize(
+    "turns,limit,batch_size,retry,stop",
+    [
+        (2, 10, 1, False, "finished"),
+        (4, 3, 1, False, "finished"),
+        (4, 1, 1, False, "finished"),
+        (4, 1, 2, False, "finished"),
+        (4, 1, 2, True, "call_limit"),
+        (1, 10, 1, False, "turn_limit"),
+    ],
+)
+def test_wrapup_is_symmetric(bench, config, tool, turns, limit, batch_size, retry, stop):
+    config = replace(config, max_turns=turns, max_calls=limit)
+    task = next(iter(bench.TASKS))
+    batch = [
+        dict(id=str(i), type="function", function=dict(name=tool, arguments="{}"))
+        for i in range(batch_size)
+    ]
+
+    def send(payload, timeout):
+        first = len(payload["messages"]) == 2
+        if not first:
+            assert "tool_choice" not in payload
+            *responses, notice = payload["messages"][3:]
+            assert notice["role"] == "user" and "Budget notice" in notice["content"]
+            assert [r["tool_call_id"] for r in responses] == [c["id"] for c in batch]
+            assert all(
+                json.loads(r["content"])["error"] == "call_limit_reached" for r in responses[limit:]
+            )
+        msg = (
+            dict(role="assistant", tool_calls=batch)
+            if first or retry
+            else dict(role="assistant", content="{}")
+        )
+        return dict(
+            model=config.model,
+            usage=dict(total_tokens=5, completion_tokens=1),
+            choices=[dict(message=msg, finish_reason="tool_calls" if first or retry else "stop")],
+        )
+
+    rows = [bench.run_one(task, arm, 0, config, send) for arm in bench.ARMS]
+    assert rows[0]["signature"] == rows[1]["signature"]
+    for row in rows:
+        assert row["stop"] == stop
+        assert all(q["elapsed_s"] >= 0 for q in row["requests"])
+        if bench is mat:
+            assert row["tool_stats"]["total_calls"] == min(limit, batch_size)
+            assert row["tool_stats"]["wrapup_triggered"] == (turns > 1)
+        else:
+            assert len(row["trace"]) == min(limit, batch_size)

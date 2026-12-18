@@ -9,11 +9,11 @@ import json
 import sys
 import textwrap
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from typing import TYPE_CHECKING, Any
 
 from ..canon import canonical_json
-from ..capabilities import CallerContext, Capability
+from ..capabilities import CallerContext, Capability, CapabilityRegistry
 from ..errors import (
     AgentXError,
     ErrorEnvelope,
@@ -277,8 +277,12 @@ class McpServer:
         caller_resolver: Callable[[], CallerContext] | None = None,
         feedback_permission: str | None = None,
         max_feedback_bytes: int = 8192,
+        exposed_capabilities: Collection[str] | None = None,
     ) -> None:
         self.app = app
+        self.exposed_capabilities = (
+            None if exposed_capabilities is None else frozenset(exposed_capabilities)
+        )
         self.default_caller = default_caller or app.default_caller
         self.caller_resolver = caller_resolver
         if max_feedback_bytes < 1 or (
@@ -399,9 +403,14 @@ class McpServer:
         }
 
     # ---------------------------------------------------------------------- tools
-    def _tools(self, caller: CallerContext) -> list[dict[str, Any]]:
+    def _exposed(self, name: str) -> bool:
+        return self.exposed_capabilities is None or name in self.exposed_capabilities
+
+    def _capability_tools(self, caller: CallerContext) -> list[dict[str, Any]]:
         tools: list[dict[str, Any]] = []
         for capability in self.app.capabilities.all(include_disabled=False):
+            if not self._exposed(capability.name):
+                continue
             decision = self.app.policy.authorize(caller, capability, {})
             if not decision.allowed:
                 continue
@@ -410,6 +419,10 @@ class McpServer:
                     tools.append(_phase_tool_descriptor(capability, phase))
             else:
                 tools.append(capability.to_tool_descriptor())
+        return tools
+
+    def _tools(self, caller: CallerContext) -> list[dict[str, Any]]:
+        tools = self._capability_tools(caller)
         for tool in _builtin_tool_descriptors():
             if (
                 tool["name"] != TOOL_REPORT_FEEDBACK
@@ -442,11 +455,32 @@ class McpServer:
             include_unavailable=arguments.get("include_unavailable", True),
             tag=arguments.get("tag"),
         )
+        projection: dict[str, Any] = {}
+        if self.exposed_capabilities is not None:
+            visible = [
+                cap
+                for cap in catalog["capabilities"]
+                if self._exposed(cap["name"]) and cap["status"] == "supported"
+            ]
+            catalog["capabilities"] = visible
+            names = {cap["name"] for cap in visible}
+            projection["callable_tools"] = sorted(t["name"] for t in self._capability_tools(caller))
+            # Apply the legacy index byte budget after projection, never before.
+            catalog.pop("capability_index", None)
+            if names and "scenario_id" not in arguments and arguments.get("mode") != "compact":
+                registry = CapabilityRegistry()
+                for capability in self.app.capabilities.all(include_disabled=False):
+                    if capability.name in names:
+                        registry.register(capability)
+                catalog["capability_index"] = registry.build_capability_index(
+                    product=self.app.name, surface=self.app.surface
+                )
         scenario_id = arguments.get("scenario_id")
         if scenario_id is None and arguments.get("mode") != "compact":
-            return {"ok": True, **catalog}
+            return {"ok": True, **catalog, **projection}
 
         result = {key: catalog[key] for key in ("product", "value", "constraints")}
+        result.update(projection)
         verification = catalog["verification"]
         scenarios = catalog["scenarios"]
         if scenario_id is None:
@@ -476,10 +510,19 @@ class McpServer:
                 detail="Choose a scenario from the filtered catalog.",
                 correlation_id=caller.correlation_id,
             )
-            return {"ok": False, **problem.to_dict(), "available_scenario_ids": ids}
+            return {"ok": False, **problem.to_dict(), **projection, "available_scenario_ids": ids}
 
         app = self.app
         detail = app.scenarios.detail(scenario_id, app.capabilities, app.policy, caller)
+        if projection:
+            for group in ("examples", "counterexamples"):
+                for example in detail[group]:
+                    tool = example["input"].get("tool")
+                    if tool is not None and tool not in projection["callable_tools"]:
+                        example["illustrative_only"] = True
+            result = {"product": catalog["product"], **projection}
+            if verification:
+                verification = {"status": verification["status"]}
         if verification and "comparisons" in verification:
             verification = {
                 **verification,
@@ -539,7 +582,7 @@ class McpServer:
             receipt = app.feedback_router.report(arguments, correlation_id=caller.correlation_id)
             return {"ok": True, **receipt.to_dict()}
         capability = app.capabilities.get(name)
-        if capability is not None:
+        if capability is not None and self._exposed(name):
             if not capability.enabled:
                 raise AgentXError(
                     make_problem(
@@ -599,7 +642,7 @@ class McpServer:
                 continue
             cap_name = name[len(prefix) :]
             phase_cap = app.capabilities.get(cap_name)
-            if phase_cap is None or not phase_cap.mutating:
+            if phase_cap is None or not phase_cap.mutating or not self._exposed(cap_name):
                 continue
             if not phase_cap.enabled:
                 raise AgentXError(

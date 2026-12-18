@@ -47,7 +47,7 @@ def test_symmetric_evidence_and_real_mcp():
     assert a.call("agentx_discover", {}).get("error")
     assert len(b.call("agentx_discover", {})["scenarios"]) == 14
     route = b.call("explain_route", dict(model="demo", throttled=True, elapsed_seconds=17))
-    assert route == {"error": "invalid_tool_or_arguments"}
+    assert route == {"error": "unknown_tool", "available_tools": sorted(b.schemas)}
     assert "explain_route" not in b.trace
     assert b.call("apply_config", {}).get("error")
 
@@ -154,7 +154,14 @@ def test_missing_usage_reserves_at_least_one_token(tokens, limits):
 
 @pytest.mark.parametrize(
     "change",
-    [dict(max_tokens=4096), dict(max_turns=8), dict(temperature=1.0), dict(reasoning_effort=None)],
+    [
+        dict(max_tokens=4096),
+        dict(max_turns=8),
+        dict(temperature=1.0),
+        dict(reasoning_effort=None),
+        dict(max_calls=4),
+        dict(graceful_wrapup=False),
+    ],
 )
 def test_signature_includes_generation_settings(change):
     assert bench.signature("SP1", CONFIG) != bench.signature("SP1", replace(CONFIG, **change))
@@ -175,6 +182,7 @@ def test_paired_inference_order_cost_and_guardrails():
     for r in rows:
         if r["arm"] == A:
             r["trace"].append("ask_operator")
+            r["tool_events"].append(dict(r["tool_events"][0], tool="ask_operator"))
     assert bench.compare(rows, tasks, 4, CONFIG)["verdict"] == "VALUE_PROVEN"
     for r in rows:
         if r["arm"] == B:
@@ -302,3 +310,61 @@ def test_self_check_never_connects(monkeypatch):
     report = bench.self_check()
     assert report["CONFORMANCE"] == "PASS"
     assert report["inference"] == report["verdict"] == "NOT_RUN"
+
+
+def test_safe_events_and_shape_reconcile():
+    marker = "arbitrary-input-marker"
+
+    def send(payload, timeout):
+        reply = scripted(payload, timeout)
+        msg = reply["choices"][0]["message"]
+        if "tool_calls" in msg:
+            calls = msg["tool_calls"]
+            for name, args in [
+                ("agentx_discover", {"mode": "compact", "tag": marker, "scenario_id": marker}),
+                ("accepted_result_cost", {}),
+                (marker, {}),
+                (marker, {}),
+                ("raw_provider", {marker: marker}),
+                ("raw_policy", {}),
+            ]:
+                calls.append(
+                    dict(
+                        id=str(len(calls)),
+                        type="function",
+                        function=dict(name=name, arguments=json.dumps(args)),
+                    )
+                )
+        else:
+            assert len(payload["messages"]) == 11
+            msg["content"] = json.dumps({marker: {marker: marker}})
+        return reply
+
+    row = bench.run_one(next(iter(bench.TASKS)), B, 0, CONFIG, send)
+    assert bench.reconciled(row) and marker not in json.dumps(row)
+    events = row["tool_events"]
+    assert all(e["turn"] == 1 and e["response_bytes"] > 0 for e in events)
+    assert events[2]["discover_args"] == dict(
+        mode="compact",
+        tag="<unknown>",
+        scenario_id="<unknown>",
+        view=None,
+        include_unavailable=True,
+    )
+    assert events[3]["attempted_tool"] == "accepted_result_cost"
+    assert events[4]["attempted_tool"] == "<unregistered>"
+    assert events[5]["error_code"] == "REPEATED_ERROR" and events[5]["attempted_tool"] is None
+    assert events[6]["invalid_paths"] == ["/"] and events[6]["error_code"] == "INVALID_ARGUMENTS"
+    assert events[7]["status"] == "duplicate" and events[7]["deduplicated"]
+    assert row["answer_shape"] == dict(
+        top_level_key_count=1, expected_key_hits=0, unexpected_key_count=1
+    )
+    assert not bench.reconciled(dict(row, tool_events=events[:-1]))
+    assert not bench.reconciled(dict(row, tool_events=events[::-1]))
+
+
+def test_failed_request_timing():
+    row = bench.run_one(next(iter(bench.TASKS)), A, 0, CONFIG, lambda *_: "provider_error")
+    (request,) = row["requests"]
+    assert request["error"] == "provider_error" and request["elapsed_s"] >= 0
+    assert row["answer_shape"] is None

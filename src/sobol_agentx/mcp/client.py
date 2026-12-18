@@ -8,7 +8,7 @@ import queue
 import subprocess
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from ..capabilities import CallerContext
@@ -174,11 +174,18 @@ class _McpClientBase:
 class InMemoryMcpClient(_McpClientBase):
     """Direct in-process MCP client calling McpServer.handle_message."""
 
-    def __init__(self, target: Any) -> None:
+    def __init__(self, target: Any, *, exposed_capabilities: Collection[str] | None = None) -> None:
         if hasattr(target, "handle_message") and hasattr(target, "app"):
+            if exposed_capabilities is not None:
+                raise ValueError("Configure the projection on the existing server")
             self.server = target
         elif hasattr(target, "create_mcp_server"):
-            self.server = target.create_mcp_server()
+            if exposed_capabilities is None:
+                self.server = target.create_mcp_server()
+            else:
+                from .server import McpServer
+
+                self.server = McpServer(target, exposed_capabilities=exposed_capabilities)
         else:
             raise TypeError("InMemoryMcpClient requires an AgentXApp or McpServer")
         self._next_id = 0
@@ -305,9 +312,9 @@ class StdioMcpClient(_McpClientBase):
         stream = self._process.stdin
         if stream is None:
             raise McpClientError(INTERNAL_ERROR, "Server stdin is closed")
-        data = (
-            json.dumps(message, ensure_ascii=False, separators=(",", ":")) + "\n"
-        ).encode("utf-8")
+        data = (json.dumps(message, ensure_ascii=False, separators=(",", ":")) + "\n").encode(
+            "utf-8"
+        )
         try:
             stream.write(data)
             stream.flush()

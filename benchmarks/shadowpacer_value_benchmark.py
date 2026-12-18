@@ -12,13 +12,13 @@ from pathlib import Path
 from time import perf_counter
 from urllib.parse import urlsplit
 
-from playground.discovery import Probe
+from playground.discovery import AX, Probe
 
 from examples.adapters.shadowpacer_adapter import build_app
-from sobol_agentx import canonical_json_sha256, is_valid
+from sobol_agentx import canonical_json_sha256
 
 from .paired_e2e_benchmark import bounded, transport, usage_counts
-from .value_common import DISCOVERY_HINT, decode, incident_tools, parse_answer
+from .value_common import DISCOVERY_HINT, ToolLoopGuard, incident_tools, parse_answer
 
 ARMS = ("legacy_manual", "model_with_shadowpacer")
 SEED = 1701
@@ -183,7 +183,11 @@ def descriptor(name, description, schema):
 class Session:
     def __init__(self, task, arm):
         self.task = task
+        self.guard = ToolLoopGuard()
         self.trace = []
+        self.tool_events = []
+        self.app = build_app()
+        self.registered = AX | {c.name for c in self.app.capabilities.all()}
         self.tools = [
             descriptor(
                 name, desc, {"type": "object", "properties": {}, "additionalProperties": False}
@@ -191,24 +195,65 @@ class Session:
             for name, desc in BASE.items()
         ]
         if arm == ARMS[1]:
-            self.probe = Probe(build_app())
-            for tool in incident_tools(
-                self.probe, "sp_audit_usage_and_cost", "sp_check_route_and_policy"
-            ):
+            self.probe = Probe(
+                self.app,
+                exposed_capabilities={"sp_audit_usage_and_cost", "sp_check_route_and_policy"},
+            )
+            for tool in incident_tools(self.probe):
                 self.tools.append(
                     descriptor(tool["name"], tool["description"], tool["inputSchema"])
                 )
         self.schemas = {t["function"]["name"]: t["function"]["parameters"] for t in self.tools}
 
-    def call(self, name, args):
-        if (
-            name not in self.schemas
-            or not isinstance(args, dict)
-            or not is_valid(args, self.schemas[name])
-        ):
-            self.trace.append("invalid_tool")
-            return {"error": "invalid_tool_or_arguments"}
-        self.trace.append(name)
+    def _discover_args(self, args):
+        scenarios = self.app.scenarios.all()
+        ids = {scenario.id for scenario in scenarios}
+        tags = {tag for scenario in scenarios for tag in scenario.tags}
+
+        def registered(key, allowed, fallback="<unknown>"):
+            value = args.get(key)
+            return value if value is None or value in allowed else fallback
+
+        return dict(
+            mode=registered("mode", ("compact", "full"), "<invalid>"),
+            view=registered("view", ("full",), "<invalid>"),
+            scenario_id=registered("scenario_id", ids),
+            tag=registered("tag", tags),
+            include_unavailable=args.get("include_unavailable", True),
+        )
+
+    def call(self, name, args, *, turn=1):
+        result, meta = self.guard.call(
+            name, args, turn, self.schemas, self._execute, read_only=True
+        )
+        tool = "invalid_tool" if meta else name
+        self.trace.append(tool)
+        code = (meta or {}).get("error_code")
+        duplicate = bool(result.get("duplicate_call") or result.get("repeated_error"))
+        if result.get("repeated_error"):
+            code = "REPEATED_ERROR"
+        attempted = None
+        if code == "UNKNOWN_TOOL":
+            attempted = name if name in self.registered else "<unregistered>"
+        status = "duplicate" if duplicate else "ok"
+        if code or result.get("ok") is False:
+            status = "error"
+        self.tool_events.append(
+            dict(
+                turn=turn,
+                tool=tool,
+                status=status,
+                error_code=code,
+                attempted_tool=attempted,
+                discover_args=self._discover_args(args) if tool == "agentx_discover" else None,
+                invalid_paths=(meta or {}).get("invalid_paths", []),
+                deduplicated=duplicate,
+                response_bytes=len(json.dumps(result, allow_nan=False).encode()),
+            )
+        )
+        return result
+
+    def _execute(self, name, args):
         if name == "raw_provider":
             return INCIDENTS[self.task][1]
         if name == "raw_policy":
@@ -227,6 +272,9 @@ class Config:
     timeout: int = 120
     temperature: float = 0.0
     reasoning_effort: str | None = "medium"
+    max_calls: int = 144
+    graceful_wrapup: bool = True
+    loop_protocol: str = "v2"
 
 
 def signature(task, config):
@@ -243,7 +291,7 @@ def run_one(task, arm, rep, config, send):
     start = perf_counter()
     requests = []
     answer, parse_status = {}, "parse_error"
-    for _ in range(config.max_turns):
+    for turn in range(1, config.max_turns + 1):
         timeout = config.timeout - (perf_counter() - start)
         if timeout <= 0:
             stop = "provider_error"
@@ -258,9 +306,20 @@ def run_one(task, arm, rep, config, send):
         )
         if config.reasoning_effort is not None:
             payload["reasoning_effort"] = config.reasoning_effort
+        request_start = perf_counter()
         reply = bounded(send, payload, timeout)
+        elapsed_s = round(perf_counter() - request_start, 3)
         if not isinstance(reply, dict):
             stop = "provider_error"
+            requests.append(
+                dict(
+                    elapsed_s=elapsed_s,
+                    error="timeout" if reply == "timeout" else stop,
+                    model_match=False,
+                    tokens=None,
+                    api_usd=None,
+                )
+            )
             break
         counts = usage_counts(reply)
         usage = reply.get("usage")
@@ -273,6 +332,7 @@ def run_one(task, arm, rep, config, send):
             usd = None
         requests.append(
             dict(
+                elapsed_s=elapsed_s,
                 model_match=reply.get("model") == config.model,
                 tokens=counts[1] if counts else None,
                 api_usd=usd,
@@ -311,16 +371,10 @@ def run_one(task, arm, rep, config, send):
             if choice["finish_reason"] != "tool_calls" or len(calls) > 12:
                 raise ValueError
             messages.append(message)
-            for call in calls:
-                fn = call["function"]
-                result = session.call(fn["name"], decode(fn["arguments"]))
-                messages.append(
-                    dict(
-                        role="tool",
-                        tool_call_id=call["id"],
-                        content=json.dumps(result, allow_nan=False),
-                    )
-                )
+            limit = session.guard.respond(calls, messages, turn, config, session.call)
+            if limit:
+                stop = limit
+                break
         except (KeyError, TypeError, ValueError, IndexError, AttributeError, RecursionError):
             stop = "malformed"
             break
@@ -341,6 +395,14 @@ def run_one(task, arm, rep, config, send):
         stop=stop,
         requests=requests,
         trace=session.trace,
+        tool_events=session.tool_events,
+        answer_shape=dict(
+            top_level_key_count=len(answer),
+            expected_key_hits=len(answer.keys() & KEY[task].keys()),
+            unexpected_key_count=len(answer.keys() - KEY[task].keys()),
+        )
+        if parse_status != "parse_error"
+        else None,
         parse_status=parse_status,
         tokens=total("tokens"),
         api_usd=total("api_usd"),
@@ -427,6 +489,13 @@ def assess(a, b, ci):
 def reconciled(row):
     """Check independent request counts before trusting row totals."""
     requests = row["requests"]
+    events = row.get("tool_events")
+    if (
+        not isinstance(events, list)
+        or any(not isinstance(e, dict) for e in events)
+        or [e.get("tool") for e in events] != row["trace"]
+    ):
+        return False
     if (
         row["stop"] != "finished"
         or not requests
@@ -583,6 +652,7 @@ def main(argv=None):
     parser.add_argument("--repetitions", type=int, default=4)
     parser.add_argument("--max-tokens", type=int, default=Config.max_tokens)
     parser.add_argument("--max-turns", type=int, default=Config.max_turns)
+    parser.add_argument("--max-calls", type=int, default=Config.max_calls)
     parser.add_argument("--timeout", type=int, default=Config.timeout)
     parser.add_argument("--temperature", type=float, default=Config.temperature)
     parser.add_argument(
@@ -592,13 +662,14 @@ def main(argv=None):
     )
     parser.add_argument("--out", type=Path)
     args = parser.parse_args(argv)
-    if min(args.max_tokens, args.max_turns, args.timeout) <= 0:
-        parser.error("--max-tokens, --max-turns and --timeout must be positive.")
+    if min(args.max_tokens, args.max_turns, args.max_calls, args.timeout) <= 0:
+        parser.error("--max-tokens, --max-turns, --max-calls and --timeout must be positive.")
     if not 0.0 <= args.temperature <= 2.0:
         parser.error("--temperature must be between 0 and 2.")
     settings = dict(
         max_tokens=args.max_tokens,
         max_turns=args.max_turns,
+        max_calls=args.max_calls,
         timeout=args.timeout,
         temperature=args.temperature,
         reasoning_effort=None if args.reasoning_effort == "none" else args.reasoning_effort,

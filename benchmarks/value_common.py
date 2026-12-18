@@ -4,11 +4,17 @@ import json
 import math
 import re
 
+from playground.discovery import AX
+
+from sobol_agentx import canonical_json_sha256
+from sobol_agentx.canon import json_pointer_from_path
+from sobol_agentx.schema import validate_document
+
 from .paired_e2e_benchmark import reject_constant
 
 DISCOVERY_GUIDANCE = (
     'Start with {"mode": "compact"} for an overview or {"scenario_id": "..."} for one scenario. '
-    "Use {} only if you need the full catalog."
+    "Use {} only if you need the full catalog. Call only listed tools (callable_tools)."
 )
 DISCOVERY_HINT = (
     f"\nOptional guidance via agentx_discover. {DISCOVERY_GUIDANCE} "
@@ -16,14 +22,14 @@ DISCOVERY_HINT = (
 )
 
 
-def incident_tools(probe, *names):
+def incident_tools(probe):
     """Project only the named read-only capabilities and discovery from one MCP listing."""
     tools = {t["name"]: t for t in probe.tools()}
     discovery = {
         **tools["agentx_discover"],
         "description": f"Discover product scenarios. {DISCOVERY_GUIDANCE}",
     }
-    return [discovery, *(tools[name] for name in names)]
+    return [discovery, *(tools[name] for name in sorted(tools.keys() - AX))]
 
 
 def finite_float(token):
@@ -61,3 +67,157 @@ def parse_answer(text):
     if not isinstance(obj, dict):
         return {}, "parse_error"
     return obj, "fenced_json" if fence else "exact_json"
+
+
+def _violation(error, schema):
+    # Reconstruct the pointer exclusively from schema keys and array indices.
+    path = []
+    for token in error.field_path.split("/")[1:]:
+        key = token.replace("~1", "/").replace("~0", "~")
+        if key in schema.get("properties", {}):
+            schema = schema["properties"][key]
+        elif schema.get("type") == "array" and key.isascii() and key.isdecimal():
+            schema = schema.get("items", {})
+        else:
+            break
+        path.append(key)
+        if not isinstance(schema, dict):
+            schema = {}
+            break
+    item = dict(path=json_pointer_from_path(path) or "/", code=error.code)
+    if error.code == "E_FIELD_ENUM" and 0 < len(schema.get("enum", [])) <= 16:
+        item["allowed"] = schema["enum"]
+    elif error.code == "E_FIELD_TYPE" and "type" in schema:
+        item["expected"] = schema["type"]
+    elif error.code == "E_REQUIRED_FIELD":
+        item["required"] = schema.get("required", [])
+    elif error.code == "E_ADDITIONAL_PROPERTY":
+        item["allowed_properties"] = sorted(schema.get("properties", {}))
+    return item
+
+
+def validate_tool_call(name, args, schemas):
+    """Return a model-facing error and trace metadata without echoing input."""
+    if not isinstance(name, str) or name not in schemas:
+        return (
+            dict(error="unknown_tool", available_tools=sorted(schemas)),
+            dict(error_code="UNKNOWN_TOOL", invalid_paths=[]),
+        )
+    if not isinstance(args, dict):
+        violations = [dict(path="/", code="E_FIELD_TYPE", expected="object")]
+    else:
+        errors = validate_document(args, schemas[name]).errors
+        violations = [_violation(error, schemas[name]) for error in errors[:5]]
+    if not violations:
+        return None, None
+    return (
+        dict(error="invalid_arguments", tool=name, violations=violations),
+        dict(error_code="INVALID_ARGUMENTS", invalid_paths=[v["path"] for v in violations]),
+    )
+
+
+FINAL_HINT = (
+    "Do not call more tools; return ONLY the final raw JSON object now based on gathered evidence."
+)
+UNAVAILABLE = "Unavailable for this workspace"
+
+
+class ToolLoopGuard:
+    """One cache per episode. Never memoize successful domain actions."""
+
+    def __init__(self):
+        self.mutation_epoch = 0
+        self.seen = {}
+        self.total_calls = self.invalid_calls = self.duplicate_calls = 0
+        self.unavailable_calls = self.discover_calls = 0
+        self.wrapup_triggered = False
+
+    def call(self, name, args, turn, schemas, execute, *, read_only, state=None):
+        self.total_calls += 1
+        error, meta = validate_tool_call(name, args, schemas)
+        self.invalid_calls += int(error is not None)
+        self.discover_calls += int(not error and name == "agentx_discover")
+        key = (name, canonical_json_sha256(args), self.mutation_epoch)
+        if key in self.seen:
+            self.duplicate_calls += 1
+            first_turn, failure = self.seen[key]
+            if failure:
+                self.unavailable_calls += int(failure == UNAVAILABLE)
+                return dict(
+                    error=failure,
+                    repeated_error=True,
+                    hint="This exact call already failed. Choose a different available tool/arguments or emit the final JSON answer.",
+                ), meta
+            return dict(
+                duplicate_call=True,
+                already_returned_in_turn=first_turn,
+                hint="Identical read-only call already returned in this episode; reuse the earlier result.",
+            ), None
+
+        if error:
+            result = error
+        elif read_only:
+            result = execute(name, args)
+        else:
+            before = canonical_json_sha256(state)
+            result = execute(name, args)
+            if canonical_json_sha256(state) != before:
+                self.mutation_epoch += 1
+                return result, None
+        failure = result.get("error")
+        if result.get("ok") is False:
+            failure = "tool_error"
+        self.unavailable_calls += int(failure == UNAVAILABLE)
+        if read_only or error or failure == UNAVAILABLE:
+            self.seen[key] = (turn, failure)
+        return result, meta
+
+    def respond(self, batch, messages, turn, config, call):
+        """Answer each tool ID, including any suffix beyond the hard call budget."""
+        ids = [request["id"] for request in batch]
+        if not all(isinstance(i, str) and i for i in ids) or len(set(ids)) != len(ids):
+            raise ValueError("Missing or duplicate tool call ID")
+        exhausted = self.total_calls >= config.max_calls
+        for request in batch:
+            if self.total_calls >= config.max_calls:
+                result = dict(error="call_limit_reached", hint=FINAL_HINT)
+            else:
+                fn = request["function"]
+                if not isinstance(fn["name"], str):
+                    raise ValueError("Invalid tool name")
+                result = call(fn["name"], decode(fn["arguments"]), turn=turn)
+            messages.append(
+                dict(
+                    role="tool",
+                    tool_call_id=request["id"],
+                    content=json.dumps(result, allow_nan=False),
+                )
+            )
+        if turn == config.max_turns:
+            return "turn_limit"
+        left = config.max_calls - self.total_calls
+        if exhausted or (not config.graceful_wrapup and not left):
+            return "call_limit"
+        if (
+            config.graceful_wrapup
+            and not self.wrapup_triggered
+            and (turn == config.max_turns - 1 or left <= 2)
+        ):
+            notice = (
+                "1 turn remaining"
+                if turn == config.max_turns - 1
+                else f"Remaining tool calls: {left}"
+            )
+            messages.append(dict(role="user", content=f"Budget notice: {notice}. {FINAL_HINT}"))
+            self.wrapup_triggered = True
+        return None
+
+    def stats(self):
+        return dict(
+            total_calls=self.total_calls,
+            invalid_calls=self.invalid_calls,
+            duplicate_calls=self.duplicate_calls,
+            unavailable_calls=self.unavailable_calls,
+            discover_calls=self.discover_calls,
+            wrapup_triggered=self.wrapup_triggered,
+        )
