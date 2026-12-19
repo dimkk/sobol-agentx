@@ -21,6 +21,7 @@ EXCLUDED_DIRS = {
     "dist",
 }
 EXCLUDED_SUFFIXES = {".pyc", ".pyo", ".whl"}
+BINARY_IMAGE_SUFFIXES = {".png"}
 
 
 def _j(*parts: str) -> str:
@@ -108,6 +109,10 @@ def check_hygiene() -> list[str]:
     for path in iter_tracked_files():
         rel = path.relative_to(REPO_ROOT).as_posix()
         raw = path.read_bytes()
+        if path.suffix.lower() in BINARY_IMAGE_SUFFIXES:
+            if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+                issues.append(f"invalid PNG header: {rel}")
+            continue
         if raw.startswith(b"\xef\xbb\xbf"):
             issues.append(f"BOM: {rel}")
         if b"\r" in raw:
