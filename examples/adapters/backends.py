@@ -165,20 +165,33 @@ def _finite_number(text):
     return value
 
 
+def loopback_origin(base_url):
+    match = re.fullmatch(
+        r"(https?)://(localhost|127\.0\.0\.1|\[::1\]):([1-9][0-9]{0,4})/?", base_url
+    )
+    if not match or int(match[3]) > 65535:
+        raise ValueError("Expected a loopback origin with an explicit port")
+    connection = HTTPSConnection if match[1] == "https" else HTTPConnection
+    host = "::1" if match[2] == "[::1]" else "127.0.0.1"
+    return connection, host, int(match[3])
+
+
+def strict_json(raw):
+    return json.loads(
+        raw.decode("utf-8"),
+        object_pairs_hook=_unique_object,
+        parse_constant=_finite_number,
+        parse_float=_finite_number,
+    )
+
+
 class LoopbackShadowPacer:
     """Read-only control projection. No redirects, proxies, DNS or dynamic routes."""
 
     def __init__(self, base_url: str, *, token: str | None = None):
-        match = re.fullmatch(
-            r"(https?)://(localhost|127\.0\.0\.1|\[::1\]):([1-9][0-9]{0,4})/?", base_url
-        )
-        if not match or int(match[3]) > 65535:
-            raise ValueError("Expected a loopback origin with an explicit port")
+        self._connection, self._host, self._port = loopback_origin(base_url)
         if token is not None and not re.fullmatch(r"[!-~]+", token):
             raise ValueError("Invalid read credential")
-        self._connection = HTTPSConnection if match[1] == "https" else HTTPConnection
-        self._host = "::1" if match[2] == "[::1]" else "127.0.0.1"
-        self._port = int(match[3])
         self._token = token
 
     def _request(self, route, arguments=None):
@@ -197,12 +210,7 @@ class LoopbackShadowPacer:
             raw = response.read(262145)
             if len(raw) > 262144:
                 return None
-            data = json.loads(
-                raw.decode("utf-8"),
-                object_pairs_hook=_unique_object,
-                parse_constant=_finite_number,
-                parse_float=_finite_number,
-            )
+            data = strict_json(raw)
             if not isinstance(data, dict) or "error" in data:
                 return None
             return data

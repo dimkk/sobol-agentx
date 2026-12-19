@@ -1,10 +1,12 @@
 """Run only discovered tools, with the identity fixed by the sandbox factory."""
 
+import json
 import re
 
 from sobol_agentx import InMemoryMcpClient, McpServer
 
 from .discovery import TOOL_REPORT_FEEDBACK, Probe, discover
+from .remote import RemoteAgentXMcpClient
 
 
 def check_fields(data, expectations):
@@ -20,6 +22,36 @@ def check_fields(data, expectations):
             else type(value) is type(expected) and value == expected
         )
         checks.append({"criterion": f"{path} = {expected}", "passed": passed})
+    return checks
+
+
+def native_checks(result, declared):
+    """Only evaluate explicit field checks. Prose acceptance criteria are for the owner."""
+    checks = check_fields(result, {"ok": True})
+    checks.append(
+        {
+            "criterion": "Native provenance",
+            "passed": result.get("provenance") in ("LIVE", "DEGRADED_UNKNOWN"),
+        }
+    )
+    data = result.get("data", result)
+    if isinstance(declared, dict):
+        return checks + check_fields(data, declared)
+    for item in declared:
+        if item == "result.ok":
+            continue
+        path, sep, expected = item.partition("=")
+        if sep:
+            try:
+                expected = json.loads(expected)
+            except ValueError:
+                pass
+        else:
+            expected = "$present"
+        if path.startswith("result."):
+            checks.extend(check_fields(result, {path[7:]: expected}))
+        else:
+            checks.extend(check_fields(data, {path: expected}))
     return checks
 
 
@@ -59,12 +91,16 @@ def run(target, scenario, view="agentx", example=0, counter=False, arguments=Non
     story = next((s for s in spec["scenarios"] if s["id"] == scenario), None)
     if not story:
         raise ValueError("Unknown scenario")
-    choices = story.get("counterexamples" if counter else "examples", [])
+    native = isinstance(probe.client, RemoteAgentXMcpClient)
+    details = story.get("technical_details") or story
+    choices = details.get("counterexamples" if counter else "examples", [])
+    if native and story["status"] != "supported":
+        choices = [{}]
     if type(example) is not int or example < 0 or example >= len(choices):
         raise ValueError("Unknown example")
     selected = choices[example]
-    seed = selected["input"]
-    tool = seed.get("tool")
+    seed = selected.get("input", selected)
+    tool = seed.get("tool", seed.get("tool_name"))
     args = seed.get("arguments", {}) if arguments is None else arguments
     if not isinstance(args, dict):
         raise ValueError("Expected an object")
@@ -85,6 +121,13 @@ def run(target, scenario, view="agentx", example=0, counter=False, arguments=Non
         names = {t["name"] for t in spec["tools"]}
         if tool not in names:
             raise ValueError("Tool not available")
+        if native and view == "agentx":
+            if tool not in story["callable_tools"]:
+                raise ValueError("Tool outside scenario")
+            if tool != TOOL_REPORT_FEEDBACK and not any(
+                c["name"] == tool and c.get("read_only") is True for c in spec["capabilities"]
+            ):
+                raise ValueError("Live checks require a read-only tool")
         if counter and "caller" in seed and probe.app:
             # Counterexamples can narrow the caller. Never take roles from the HTTP request.
             context = probe.app.policy.resolve_caller(seed["caller"])
@@ -94,7 +137,12 @@ def run(target, scenario, view="agentx", example=0, counter=False, arguments=Non
                 and context.feature_flags <= base.feature_flags
             ):
                 probe.client = InMemoryMcpClient(McpServer(probe.app, default_caller=context))
-        if view == "agentx" and tool == "graphql_execute" and "graphql_validate" in names:
+        if (
+            not native
+            and view == "agentx"
+            and tool == "graphql_execute"
+            and "graphql_validate" in names
+        ):
             if "graphql_search" in names:
                 field = re.search(r"\{\s*(\w+)", str(args.get("document", "")))
                 probe.call(
@@ -104,7 +152,7 @@ def run(target, scenario, view="agentx", example=0, counter=False, arguments=Non
         if result.get("ok", True):
             result = probe.call(tool, args)
         handle = result.get("lifecycle", {}).get("plan_handle")
-        if handle and view == "agentx":
+        if not native and handle and view == "agentx":
             phases = spec["lifecycle"].get(tool.removeprefix("plan_"), {})
             if {"apply", "verify", "rollback"} <= phases.keys():
                 result = lifecycle(probe, phases, handle, checks)
@@ -118,6 +166,19 @@ def run(target, scenario, view="agentx", example=0, counter=False, arguments=Non
                     and (not codes or result.get("code") in codes),
                 }
             )
+        elif native:
+            checks.extend(native_checks(result, seed.get("checks", {})))
+            # The full scenario may describe several tools. Check only explicit
+            # equalities for fields actually returned by this one example.
+            verification = details.get("verification", {})
+            data = result.get("data") or {}
+            for criterion in verification.get("acceptance_criteria", []):
+                if (
+                    re.fullmatch(r"[a-z_]+=(true|false|[0-9]+)", criterion)
+                    and criterion.split("=")[0] in data
+                ):
+                    field, expected = criterion.split("=")
+                    checks.extend(check_fields(data, {field: json.loads(expected)}))
         elif spec["mode"] == "CONTROL_READ_ONLY":
             # Synthetic quota and routing predictions do not apply to a control service.
             checks.append(
@@ -131,13 +192,23 @@ def run(target, scenario, view="agentx", example=0, counter=False, arguments=Non
             checks.extend(check_fields(result.get("data"), seed.get("checks", {})))
     passed = all(c["passed"] for c in checks)
     receipt = None
-    if spec["feedback"] and spec["feedback"]["enabled"]:
+    if native and tool == TOOL_REPORT_FEEDBACK and story["status"] == "supported":
+        receipt = result
+    elif (
+        spec["feedback"]
+        and spec["feedback"]["enabled"]
+        and (
+            not native
+            or (story["status"] == "supported" and result.get("code") != "BACKEND_UNAVAILABLE")
+        )
+    ):
         receipt = probe.call(
             TOOL_REPORT_FEEDBACK,
             {
                 "category": "other" if passed else "unclear_contract",
                 "scenario_id": scenario,
-                "summary": "Sandbox checks " + ("passed" if passed else "failed"),
+                "summary": ("Explorer checks " if native else "Sandbox checks ")
+                + ("passed" if passed else "failed"),
                 "severity": "low",
             },
         )

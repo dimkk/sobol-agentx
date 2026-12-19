@@ -1,9 +1,10 @@
-"""Local-only HTTP interface to trusted sandbox factories."""
+"""Loopback HTTP interface to trusted startup products."""
 
 import argparse
 import base64
 import hashlib
 import json
+import os
 import re
 import secrets
 import threading
@@ -12,7 +13,10 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
+from examples.adapters.backends import strict_json
+
 from .discovery import ROOT, SANDBOX, TOOL_REPORT_FEEDBACK, Probe, discover, factories
+from .remote import NATIVE, UNAVAILABLE, BackendUnavailable, RemoteAgentXMcpClient
 from .runner import run
 
 
@@ -25,7 +29,7 @@ def products(registry):
     return [
         {
             "id": key,
-            "name": key.replace("_", " ").title(),
+            "name": getattr(registry[key], "display_name", key.replace("_", " ").title()),
             "mode": getattr(registry[key], "backend_mode", SANDBOX),
         }
         for key in registry
@@ -34,6 +38,10 @@ def products(registry):
 
 class Handler(BaseHTTPRequestHandler):
     timeout = 15
+
+    def log_message(self, *args):
+        # Local requests can contain private query parameters or errors.
+        pass
 
     def end_headers(self):
         self.send_header("Content-Security-Policy", self.server.csp)
@@ -81,22 +89,39 @@ class Handler(BaseHTTPRequestHandler):
         key, action = parts[3:]
         if action not in (("discover",) if get else ("run", "reset", "feedback")):
             return self.send({"error": "Invalid method"}, 405)
+        native = getattr(registry[key], "backend_mode", None) == NATIVE
         if get:
             with self.server.discovery_locks[key]:
-                if key not in self.server.discovery:
+                if native or key not in self.server.discovery:
                     app = registry[key]()
-                    self.server.discovery[key] = {
-                        view: discover(app, view) for view in ("agentx", "baseline")
+                    agentx = discover(app)
+                    views = {
+                        "agentx": agentx,
+                        "baseline": discover(
+                            app, "baseline", native_spec=agentx if native else None
+                        ),
                     }
+                    if key == "shadowpacer" and views["agentx"]["mode"] == SANDBOX:
+                        views["agentx"]["summary"] = (
+                            "Offline fixture for reproducible benchmarks. "
+                            + views["agentx"]["summary"]
+                        )
+                    self.server.discovery[key] = views
                 response = self.server.discovery[key]
             return self.send(response)
 
         length = int(self.headers.get("Content-Length", 0))
         if not 0 < length <= 65536 or self.headers.get_content_type() != "application/json":
             return self.send({"error": "Expected a JSON body up to 64 KiB"}, 400)
-        data = json.loads(self.rfile.read(length))
+        data = strict_json(self.rfile.read(length))
         if not isinstance(data, dict):
             raise ValueError
+        if native:
+            registry[key]().check_public(data)
+        if native and action == "reset":
+            with self.server.discovery_locks[key]:
+                self.server.discovery.pop(key, None)
+            return self.send({"reset": True, "mode": "LIVE_READ_ONLY_CACHE_CLEAR"})
         with self.server.lock:
             sessions = self.server.sessions
             cookie = SimpleCookie(self.headers.get("Cookie", "")).get("agentx")
@@ -114,18 +139,28 @@ class Handler(BaseHTTPRequestHandler):
             if action == "reset":
                 response = {"reset": True}
             elif action == "feedback":
-                if data.keys() - {"category", "summary", "severity"}:
+                allowed = {"category", "summary", "severity"}
+                if native:
+                    allowed.update({"scenario_id", "tool_name", "correlation_id", "input_excerpt"})
+                if data.keys() - allowed:
                     raise ValueError
                 response = Probe(app).call(TOOL_REPORT_FEEDBACK, data)
             else:
                 if data.keys() - {"scenario", "view", "example", "counter", "arguments"}:
                     raise ValueError
                 response = run(app, **data)
+        if native and (
+            response.get("code") == "BACKEND_UNAVAILABLE"
+            or response.get("result", {}).get("code") == "BACKEND_UNAVAILABLE"
+        ):
+            raise BackendUnavailable
         self.send(response)
 
     def do_GET(self):
         try:
             self.dispatch()
+        except BackendUnavailable:
+            self.send(UNAVAILABLE, 503)
         except (ValueError, TypeError, KeyError, RecursionError):
             self.send({"error": "Invalid sandbox request"}, 400)
         except Exception:
@@ -139,11 +174,21 @@ class _SandboxHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
 
-def serve(host="127.0.0.1", port=18445, registry=None):
+def serve(host="127.0.0.1", port=18445, registry=None, shadowpacer_url=None):
     if host not in {"127.0.0.1", "localhost"}:
         raise ValueError("Loopback only")
+    registry = factories() if registry is None else dict(registry)
+    if shadowpacer_url is not None:
+        client = RemoteAgentXMcpClient(shadowpacer_url)
+
+        def live():
+            return client
+
+        live.backend_mode = NATIVE
+        live.display_name = "Shadow Pacer (Live Native AgentX)"
+        registry["shadowpacer_live"] = live
     server = _SandboxHTTPServer((host, port), Handler)
-    server.registry = factories() if registry is None else registry
+    server.registry = registry
     server.html = (ROOT / "playground/static/index.html").read_bytes().replace(b"\r\n", b"\n")
 
     def digest(tag):
@@ -165,5 +210,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", default=18445, type=int)
+    parser.add_argument(
+        "--shadowpacer-url", default=os.environ.get("AGENTX_EXPLORER_SHADOWPACER_URL")
+    )
     with serve(**vars(parser.parse_args())) as server:
         server.serve_forever()
