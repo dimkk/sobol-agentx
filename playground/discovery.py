@@ -9,7 +9,7 @@ from time import perf_counter
 from sobol_agentx import InMemoryMcpClient, result_structured
 from sobol_agentx.mcp.protocol import TOOL_DISCOVER, TOOL_REPORT_FEEDBACK, TOOL_SCENARIO_DETAIL
 
-from .remote import NATIVE, RemoteAgentXMcpClient
+from .remote import NATIVE, PROMPT_FIELDS, RemoteAgentXMcpClient
 
 ROOT = Path(__file__).resolve().parents[1]
 AX = {TOOL_DISCOVER, TOOL_REPORT_FEEDBACK, TOOL_SCENARIO_DETAIL}
@@ -200,11 +200,7 @@ def discover(target, view="agentx", *, native_spec=None):
         "contract_version": catalog.get("contract_version"),
         "value": catalog.get("value"),
         "verification": catalog.get("verification"),
-        **(
-            {"standalone_agent_profile": catalog["standalone_agent_profile"]}
-            if "standalone_agent_profile" in catalog
-            else {}
-        ),
+        **{key: catalog[key] for key in PROMPT_FIELDS if key in catalog},
         "constraints": constraints,
         "caller": constraints or None,
         "tools": tools,

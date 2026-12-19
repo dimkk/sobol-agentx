@@ -271,7 +271,10 @@ def test_static_sections_and_pinned_s0():
             "v?.comparisons",
         )
     )
-    assert "matryoshka" not in html.lower()
+    # Only the optional agent setup names Matryoshka. Comparisons stay product-neutral.
+    before, setup = html.split("function agentProfile(")
+    _, after = setup.split("\n    }\n", 1)
+    assert "matryoshka" not in (before + after).lower()
     assert (ROOT / "benchmarks/s0-deterministic-results.json").read_bytes() == (
         json.dumps(s0_harness.benchmark(), indent=2, sort_keys=True) + "\n"
     ).encode()

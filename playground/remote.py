@@ -9,6 +9,7 @@ from examples.adapters.backends import loopback_origin, strict_json
 from sobol_agentx.mcp.protocol import TOOL_REPORT_FEEDBACK
 
 NATIVE = "LIVE_NATIVE_AGENTX"
+PROMPT_FIELDS = ("onboarding_prompts", "entry_prompts", "standalone_agent_profile")
 UNAVAILABLE = {
     "ok": False,
     "status": 503,
@@ -107,6 +108,10 @@ class RemoteAgentXMcpClient:
                     for c in contract["capabilities"]
                 )
                 or not isinstance(contract.get("feedback", {}), dict)
+                or any(
+                    contract.get(key) is not None and not isinstance(contract[key], dict)
+                    for key in PROMPT_FIELDS
+                )
             ):
                 raise BackendUnavailable
             stories = []

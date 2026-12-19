@@ -8,12 +8,13 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+from playground.discovery import ROOT as REPO
 from playground.discovery import Probe, discover
 from playground.remote import BackendUnavailable, RemoteAgentXMcpClient
 from playground.runner import run
 from playground.server import serve
 
-from sobol_agentx.mcp.protocol import TOOL_REPORT_FEEDBACK
+from sobol_agentx.mcp.protocol import TOOL_DISCOVER, TOOL_REPORT_FEEDBACK
 
 BASE = "/api/products/shadowpacer_live/"
 ROOT = "/v1/agentx/"
@@ -134,6 +135,13 @@ def backend(monkeypatch):
         }
         server.contract = {
             "contract_version": 2,
+            "onboarding_prompts": {
+                "without_matryoshka": {
+                    "variant": "entry_without_matryoshka",
+                    "prompt": "  A\n</pre><script>example()</script> & <tag>\n",
+                },
+                "with_matryoshka": {"variant": "entry_with_matryoshka", "prompt": "Б\nВ"},
+            },
             "standalone_agent_profile": {
                 "requires_matryoshka": False,
                 "deterministic_immunity_equivalent": False,
@@ -247,15 +255,16 @@ def test_product_contract_and_feedback(backend, capsys):
         assert 'new URLSearchParams(location.search).get("product")' in html
         assert html.index('$("product").value = requested') < html.rindex("await load()")
         assert "Проверить вживую" in html and "Технические детали" in html
-        assert "Refresh Live Contract" in html and "innerHTML" not in html
+        assert "Обновить живые данные" in html
         assert not backend.calls
         spec = request(server, BASE + "discover")["agentx"]
         assert spec["mode"] == "LIVE_NATIVE_AGENTX"
         assert spec["value"] == backend.contract["value"]
         assert spec["standalone_agent_profile"] == backend.contract["standalone_agent_profile"]
         assert spec["standalone_agent_profile"]["system_prompt"] not in html
-        assert "Скопировать System Prompt" in html and "enforced_in_product_code" in html
-        assert "navigator.clipboard.writeText(profile.system_prompt)" in html
+        assert spec["onboarding_prompts"] == backend.contract["onboarding_prompts"]
+        for item in spec["onboarding_prompts"].values():
+            assert item["prompt"] not in html
         assert spec["verification"] == backend.contract["verification"]
         for row, story in zip(backend.rows, spec["scenarios"], strict=True):
             assert row.items() <= story.items()
@@ -376,42 +385,149 @@ def test_reject_ambiguous_mcp_even_with_valid_envelope(backend):
         assert probe.call("observe", {})["code"] == "BACKEND_UNAVAILABLE"
 
 
+def test_entry_prompt_aliases_and_reflection(backend):
+    client = RemoteAgentXMcpClient(backend.url)
+    del backend.contract["standalone_agent_profile"]
+    prompts = backend.contract.pop("onboarding_prompts")
+    entries = backend.contract["entry_prompts"] = {
+        item["variant"]: item["prompt"] for item in prompts.values()
+    }
+    spec = discover(client)
+    assert spec["entry_prompts"] == entries
+    assert "standalone_agent_profile" not in spec
+    entries["entry_with_matryoshka"] = backend.credential
+    with pytest.raises(BackendUnavailable):
+        discover(client)
+
+
+def test_catalog_prompt_fields(backend):
+    catalog = dict(backend.contract, entry_prompts={"entry_with_matryoshka": "B"}, scenarios=[])
+
+    class CatalogClient:
+        def list_tools(self):
+            return [{"name": TOOL_DISCOVER}]
+
+        def call_tool(self, name, args):
+            assert name == TOOL_DISCOVER
+            return {"structuredContent": catalog}
+
+    spec = discover(CatalogClient())
+    for key in ("onboarding_prompts", "entry_prompts", "standalone_agent_profile"):
+        assert spec[key] == catalog[key]
+
+
+def test_owner_labels_and_static_export():
+    html = (REPO / "playground/static/index.html").read_text(encoding="utf-8")
+    exported = (REPO / "docs/site/index.html").read_text(encoding="utf-8")
+    assert exported == html.replace('data-replay="no"', 'data-replay="yes"')
+    for phrase in (
+        "innerHTML",
+        "Refresh Live Contract",
+        "Скопировать System Prompt",
+        "детерминированный runtime-иммунитет",
+        "защитные инварианты",
+        "честная оговорка",
+        "верификация data plane",
+    ):
+        assert phrase.casefold() not in html.casefold()
+    assert "Подключить через своего агента (Промпт-вход)" in html
+    assert "Скопировать промпт-вход" in html and "textContent" in html
+
+
 def test_prompt_display_and_copy(backend):
     import shutil
     import subprocess
-
-    from playground.discovery import ROOT as REPO
 
     node = shutil.which("node")
     if not node:
         pytest.skip("Node is needed to exercise clipboard rendering")
     html = (REPO / "playground/static/index.html").read_text(encoding="utf-8")
-    script = html[html.index("function agentProfile(") : html.index("function observations(")]
-    script += """
+    backend.contract["feedback"]["enabled"] = False
+    spec = discover(RemoteAgentXMcpClient(backend.url))
+    script = """
     const assert = require("node:assert/strict");
-    const profile = JSON.parse(require("fs").readFileSync(0, "utf8"));
-    let displayed, copied;
+    let copied, selected;
     const navigator = {clipboard: {writeText: async text => {copied = text}}};
-    const $ = id => ({before: panel => {displayed = panel}});
-    const node = (tag,textContent) => ({
-      tag, textContent, children: [], setAttribute() {},
-      append(...items) {this.children.push(...items)},
-    });
-    const bullets = items => node("ul", items.join(" "));
-    async function test() {
-      agentProfile(null);
-      assert.equal(displayed, undefined);
-      agentProfile(profile);
-      assert.equal(displayed.children[0].textContent, "System Prompt для обычного агента (без Matryoshka)");
-      assert.ok(JSON.stringify(displayed).includes("Example constraint"));
-      await displayed.children.find(n => n.tag === "button").onclick();
-      assert.equal(copied, profile.system_prompt);
+    const window = {getSelection: () => ({selectAllChildren: el => {selected = el}})};
+    const elements = new Map();
+    const document = {
+      documentElement: {dataset: {}},
+      getElementById(id) {
+        if (!elements.has(id)) elements.set(id, this.createElement("div"));
+        return elements.get(id);
+      },
+      createElement(tag) {
+        return {
+          tag, children: [],
+          setAttribute(k,v) {this[k] = String(v)},
+          append(...items) {this.children.push(...items)},
+          replaceChildren(...items) {this.children = items},
+        };
+      },
+    };
+    function all(el, tag) {
+      if (!el.children) return [];
+      return [el, ...el.children.flatMap(child => all(child, tag))].filter(e => e.tag === tag);
     }
-    test().catch(e => {console.error(e.message); process.exitCode = 1;});
     """
+    script += html.split("<script>")[1].split("init().catch(error);")[0]
+    script += """
+    async function test(contract) {
+      $("product").selectedOptions = [{dataset: {mode: contract.mode}}];
+      specs = {agentx: contract};
+      drawOwner();
+      assert.equal($("mode").textContent, "Живые данные");
+      assert.ok($("mode").title.includes(contract.mode));
+      assert.equal($("route").textContent, "Журнал отзывов сейчас не подключён.");
+      assert.ok($("report").hidden);
+      assert.match(gateReason({reason: "ledger_not_configured"}), /Журнал/);
+      assert.match(gateReason({reason: "routes_not_configured"}), /маршруты/);
+      const owner = $("owner");
+      const badge = all(owner, "span").find(el => el.title?.includes("GATED_WRITE_SCOPE"));
+      assert.equal(badge.textContent, "Нужно право на запись");
+      assert.ok(all(owner, "p").some(el => el.textContent?.includes("токен с правом записи")));
+      const panel = owner.children.find(el => el.id === "agentProfile");
+      const [ordinary, guarded, copy] = all(panel, "button");
+      assert.equal(ordinary.textContent, "Обычный агент (без Matryoshka)");
+      assert.equal(guarded.textContent, "С Matryoshka");
+      assert.equal(copy.textContent, "Скопировать промпт-вход");
+      const [preview, profile] = all(panel, "details");
+      const [shown] = all(preview, "pre");
+      assert.equal(all(profile, "pre")[0].textContent, contract.standalone_agent_profile.system_prompt);
+      assert.equal(all(profile, "button").length, 0);
+      const a = contract.onboarding_prompts.without_matryoshka.prompt;
+      const b = contract.onboarding_prompts.with_matryoshka.prompt;
+      assert.equal(ordinary["aria-pressed"], "true");
+      assert.equal(shown.textContent, a);
+      for (const [tab, text] of [[ordinary, a], [guarded, b], [ordinary, a]]) {
+        tab.onclick();
+        assert.equal(tab["aria-pressed"], "true");
+        assert.equal(shown.textContent, text);
+        await copy.onclick();
+        assert.equal(copied, text);
+      }
+      navigator.clipboard = null;
+      guarded.onclick();
+      await copy.onclick();
+      assert.ok(preview.open);
+      assert.equal(selected.textContent, b);
+      const entries = {entry_without_matryoshka: a, entry_with_matryoshka: b};
+      const aliases = agentProfile({entry_prompts: entries});
+      assert.equal(all(aliases, "pre")[0].textContent, a);
+      all(aliases, "button")[1].onclick();
+      assert.equal(all(aliases, "pre")[0].textContent, b);
+      const partial = agentProfile({entry_prompts: {with_matryoshka: b}});
+      assert.equal(all(partial, "pre")[0].textContent, b);
+      assert.ok(all(partial, "button")[0].disabled);
+      const legacy = agentProfile({standalone_agent_profile: contract.standalone_agent_profile});
+      assert.equal(all(legacy, "button").length, 0);
+      assert.equal(agentProfile({}), undefined);
+    }
+    """
+    script += f"test({json.dumps(spec)});"
     subprocess.run(
-        [node, "-e", script],
-        input=json.dumps(backend.contract["standalone_agent_profile"]),
+        [node, "-"],
+        input=script,
         check=True,
         encoding="utf-8",
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
