@@ -9,6 +9,7 @@ import re
 import secrets
 import threading
 from collections import OrderedDict
+from dataclasses import dataclass
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -34,6 +35,120 @@ def products(registry):
         }
         for key in registry
     ]
+
+
+@dataclass(frozen=True)
+class LiveProductSpec:
+    id: str
+    url: str
+    token_env: str = "SHADOWPACER_CONTROL_TOKEN"
+    display_name: str | None = None
+    route_prefix: str = "/v1/agentx/"
+
+
+def parse_live_product_arg(raw):
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("Empty live product specification")
+    parts = [part.strip() for part in raw.split(",") if part.strip()]
+    if not parts or "=" not in parts[0]:
+        raise ValueError("Expected id=url[,token_env=ENV][,name=Label]")
+    product_id, url = parts[0].split("=", 1)
+    product_id = product_id.strip()
+    url = url.strip()
+    if not re.fullmatch(r"[a-z][a-z0-9_-]*", product_id) or not url:
+        raise ValueError(f"Invalid live product id or url: {parts[0]}")
+    token_env = "SHADOWPACER_CONTROL_TOKEN"
+    display_name = None
+    route_prefix = "/v1/agentx/"
+    for item in parts[1:]:
+        if "=" not in item:
+            raise ValueError(f"Invalid live product option: {item}")
+        key, value = (s.strip() for s in item.split("=", 1))
+        if key == "token_env":
+            token_env = value
+        elif key in ("name", "display_name"):
+            display_name = value or None
+        elif key == "route_prefix":
+            route_prefix = value
+        else:
+            raise ValueError(f"Unknown live product option: {key}")
+    return LiveProductSpec(
+        id=product_id,
+        url=url,
+        token_env=token_env,
+        display_name=display_name,
+        route_prefix=route_prefix,
+    )
+
+
+def _spec_from_mapping(item):
+    if not isinstance(item, dict):
+        raise ValueError("Live product entry must be a JSON object")
+    allowed = {"id", "url", "token_env", "name", "display_name", "route_prefix"}
+    if item.keys() - allowed:
+        raise ValueError("Unknown field in live product entry")
+    product_id = item.get("id")
+    url = item.get("url")
+    if (
+        not isinstance(product_id, str)
+        or not re.fullmatch(r"[a-z][a-z0-9_-]*", product_id)
+        or not isinstance(url, str)
+        or not url.strip()
+    ):
+        raise ValueError("Live product entry requires valid id and url")
+    token_env = item.get("token_env", "SHADOWPACER_CONTROL_TOKEN")
+    display_name = item.get("display_name", item.get("name"))
+    route_prefix = item.get("route_prefix", "/v1/agentx/")
+    if display_name is not None and not isinstance(display_name, str):
+        raise ValueError("Live product display_name must be a string")
+    return LiveProductSpec(
+        id=product_id,
+        url=url.strip(),
+        token_env=token_env,
+        display_name=display_name,
+        route_prefix=route_prefix,
+    )
+
+
+def parse_live_products_env(raw):
+    if not raw or not raw.strip():
+        return []
+    text = raw.strip()
+    if text.startswith("["):
+        items = strict_json(text.encode("utf-8"))
+        if not isinstance(items, list):
+            raise ValueError("AGENTX_EXPLORER_LIVE_PRODUCTS JSON must be a list")
+        return [_spec_from_mapping(item) for item in items]
+    return [parse_live_product_arg(chunk) for chunk in text.split(";") if chunk.strip()]
+
+
+def register_live_product(registry, spec):
+    if isinstance(spec, str):
+        spec = parse_live_product_arg(spec)
+    elif isinstance(spec, dict):
+        spec = _spec_from_mapping(spec)
+    elif not isinstance(spec, LiveProductSpec):
+        raise ValueError("Expected LiveProductSpec")
+    if not re.fullmatch(r"[a-z][a-z0-9_-]*", spec.id):
+        raise ValueError(f"Invalid product id: {spec.id}")
+    if spec.id in registry:
+        raise ValueError(f"Duplicate product id: {spec.id}")
+    label = spec.display_name or f"{spec.id.replace('_', ' ').title()} (Live)"
+    client = RemoteAgentXMcpClient(
+        spec.url,
+        token_env=spec.token_env,
+        route_prefix=spec.route_prefix,
+        product_id=spec.id,
+        display_name=label,
+    )
+
+    def live():
+        return client
+
+    live.backend_mode = NATIVE
+    live.display_name = label
+    registry[spec.id] = live
+    return spec.id
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -101,11 +216,6 @@ class Handler(BaseHTTPRequestHandler):
                             app, "baseline", native_spec=agentx if native else None
                         ),
                     }
-                    if key == "shadowpacer" and views["agentx"]["mode"] == SANDBOX:
-                        views["agentx"]["summary"] = (
-                            "Offline fixture for reproducible benchmarks. "
-                            + views["agentx"]["summary"]
-                        )
                     self.server.discovery[key] = views
                 response = self.server.discovery[key]
             return self.send(response)
@@ -174,19 +284,22 @@ class _SandboxHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
 
-def serve(host="127.0.0.1", port=18445, registry=None, shadowpacer_url=None):
+def serve(host="127.0.0.1", port=18445, registry=None, shadowpacer_url=None, live_products=None):
     if host not in {"127.0.0.1", "localhost"}:
         raise ValueError("Loopback only")
     registry = factories() if registry is None else dict(registry)
     if shadowpacer_url is not None:
-        client = RemoteAgentXMcpClient(shadowpacer_url)
-
-        def live():
-            return client
-
-        live.backend_mode = NATIVE
-        live.display_name = "Shadow Pacer (Live Native AgentX)"
-        registry["shadowpacer_live"] = live
+        register_live_product(
+            registry,
+            LiveProductSpec(
+                id="shadowpacer_live",
+                url=shadowpacer_url,
+                token_env="SHADOWPACER_CONTROL_TOKEN",
+                display_name="Shadow Pacer (Live)",
+            ),
+        )
+    for spec in live_products or ():
+        register_live_product(registry, spec)
     server = _SandboxHTTPServer((host, port), Handler)
     server.registry = registry
     server.html = (ROOT / "playground/static/index.html").read_bytes().replace(b"\r\n", b"\n")
@@ -213,5 +326,19 @@ if __name__ == "__main__":
     parser.add_argument(
         "--shadowpacer-url", default=os.environ.get("AGENTX_EXPLORER_SHADOWPACER_URL")
     )
-    with serve(**vars(parser.parse_args())) as server:
+    parser.add_argument(
+        "--live-product",
+        action="append",
+        default=[],
+        help="Repeatable live loopback product: id=http://127.0.0.1:PORT[,token_env=ENV][,name=Label]",
+    )
+    args = parser.parse_args()
+    specs = parse_live_products_env(os.environ.get("AGENTX_EXPLORER_LIVE_PRODUCTS", ""))
+    specs.extend(parse_live_product_arg(item) for item in args.live_product)
+    with serve(
+        host=args.host,
+        port=args.port,
+        shadowpacer_url=args.shadowpacer_url,
+        live_products=specs,
+    ) as server:
         server.serve_forever()

@@ -230,6 +230,10 @@ def test_headers_and_partial_body_do_not_block_discovery():
                 assert b"depth > 20" in html and b"flatten(v, depth + 1)" in html
                 assert b'["supported", "gated", "unsupported"].includes(status)' in html
                 assert b"statusClass(item.status)" in html and b"statusClass(s.status)" in html
+                text = html.decode("utf-8")
+                assert not re.search(r"[\u0400-\u04FF]", text)
+                assert 'id="owner"' not in text and 'lang="ru"' not in text
+                assert "innerHTML" not in text and "eval(" not in text
         finally:
             server.shutdown()
             thread.join()

@@ -10,6 +10,8 @@ from sobol_agentx.mcp.protocol import TOOL_REPORT_FEEDBACK
 
 NATIVE = "LIVE_NATIVE_AGENTX"
 PROMPT_FIELDS = ("onboarding_prompts", "entry_prompts", "standalone_agent_profile")
+DISPLAY_TEXT_FIELDS = ("display_name", "product_id")
+DISPLAY_MAP_FIELDS = ("observation_labels", "ui_labels")
 UNAVAILABLE = {
     "ok": False,
     "status": 503,
@@ -23,12 +25,46 @@ class BackendUnavailable(Exception):
     """No usable native response. Never forward the underlying transport error."""
 
 
+def _valid_label_map(value, max_len):
+    return (
+        isinstance(value, dict)
+        and len(value) <= 64
+        and all(
+            isinstance(k, str)
+            and 0 < len(k) <= 100
+            and isinstance(v, str)
+            and len(v) <= max_len
+            for k, v in value.items()
+        )
+    )
+
+
 class RemoteAgentXMcpClient:
     """Stateless client for a trusted local AgentX service."""
 
-    def __init__(self, base_url):
+    def __init__(
+        self,
+        base_url,
+        *,
+        token_env="SHADOWPACER_CONTROL_TOKEN",
+        route_prefix="/v1/agentx/",
+        product_id=None,
+        display_name=None,
+    ):
         self._connection, self._host, self._port = loopback_origin(base_url)
-        self._token = os.environ.get("SHADOWPACER_CONTROL_TOKEN", "")
+        if not isinstance(token_env, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", token_env):
+            raise ValueError("Invalid token environment variable name")
+        if (
+            not isinstance(route_prefix, str)
+            or not re.fullmatch(r"/[A-Za-z0-9_/-]*", route_prefix)
+            or "//" in route_prefix
+        ):
+            raise ValueError("Invalid route prefix")
+        self._token_env = token_env
+        self._token = os.environ.get(token_env, "")
+        self._route_prefix = route_prefix if route_prefix.endswith("/") else route_prefix + "/"
+        self.product_id = product_id
+        self.display_name = display_name
 
     def check_public(self, value):
         # Exclude reflected credentials, including JSON escapes and object keys.
@@ -48,7 +84,9 @@ class RemoteAgentXMcpClient:
             if payload is not None:
                 body = json.dumps(payload, allow_nan=False, ensure_ascii=False).encode()
                 headers["Content-Type"] = "application/json"
-            conn.request("GET" if body is None else "POST", "/v1/agentx/" + route, body, headers)
+            conn.request(
+                "GET" if body is None else "POST", self._route_prefix + route, body, headers
+            )
             response = conn.getresponse()
             if not 200 <= response.status < 300 and not (
                 route == "feedback" and response.status in (403, 422, 429, 503)
@@ -108,9 +146,23 @@ class RemoteAgentXMcpClient:
                     for c in contract["capabilities"]
                 )
                 or not isinstance(contract.get("feedback", {}), dict)
+                or (
+                    "auto_report_on_run" in contract.get("feedback", {})
+                    and type(contract["feedback"]["auto_report_on_run"]) is not bool
+                )
                 or any(
                     contract.get(key) is not None and not isinstance(contract[key], dict)
                     for key in PROMPT_FIELDS
+                )
+                or any(
+                    contract.get(key) is not None
+                    and (not isinstance(contract[key], str) or len(contract[key]) > 200)
+                    for key in DISPLAY_TEXT_FIELDS
+                )
+                or any(
+                    contract.get(key) is not None
+                    and not _valid_label_map(contract[key], 400 if key == "ui_labels" else 200)
+                    for key in DISPLAY_MAP_FIELDS
                 )
             ):
                 raise BackendUnavailable

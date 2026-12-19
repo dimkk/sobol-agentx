@@ -9,7 +9,13 @@ from time import perf_counter
 from sobol_agentx import InMemoryMcpClient, result_structured
 from sobol_agentx.mcp.protocol import TOOL_DISCOVER, TOOL_REPORT_FEEDBACK, TOOL_SCENARIO_DETAIL
 
-from .remote import NATIVE, PROMPT_FIELDS, RemoteAgentXMcpClient
+from .remote import (
+    DISPLAY_MAP_FIELDS,
+    DISPLAY_TEXT_FIELDS,
+    NATIVE,
+    PROMPT_FIELDS,
+    RemoteAgentXMcpClient,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 AX = {TOOL_DISCOVER, TOOL_REPORT_FEEDBACK, TOOL_SCENARIO_DETAIL}
@@ -122,8 +128,15 @@ def discover(target, view="agentx", *, native_spec=None):
                 feedback["enabled"] = (
                     feedback.get("enabled") is True and feedback["action"] in names
                 )
+            meta = {}
+            if not contract.get("display_name") and probe.client.display_name:
+                meta["display_name"] = probe.client.display_name
             return {
+                "summary": contract.get("summary") or contract.get("value", {}).get("outcome", ""),
+                "constraints": contract.get("constraints") or {},
+                "lifecycle": contract.get("lifecycle") or {},
                 **contract,
+                **meta,
                 "tools": tools,
                 "view": probe.view,
                 "feedback": feedback,
@@ -200,7 +213,11 @@ def discover(target, view="agentx", *, native_spec=None):
         "contract_version": catalog.get("contract_version"),
         "value": catalog.get("value"),
         "verification": catalog.get("verification"),
-        **{key: catalog[key] for key in PROMPT_FIELDS if key in catalog},
+        **{
+            key: catalog[key]
+            for key in (*PROMPT_FIELDS, *DISPLAY_TEXT_FIELDS, *DISPLAY_MAP_FIELDS)
+            if key in catalog
+        },
         "constraints": constraints,
         "caller": constraints or None,
         "tools": tools,
