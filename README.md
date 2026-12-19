@@ -34,6 +34,16 @@ Open [the Playground](http://127.0.0.1:18445), select **Demo Editorial Assistant
 
 The current version is 0.1.0. For a local core-only install use `python -m pip install .`. The registry equivalent `pip install sobol-agentx` assumes publication. Explorer and examples run from this checkout.
 
+### Optional live Shadow Pacer connection
+
+The default `shadowpacer` product uses the reproducible `DETERMINISTIC_SANDBOX` fixture. To add the native service, set `SHADOWPACER_CONTROL_TOKEN` in the server environment to a read credential for a trusted local instance. Start Explorer with its loopback origin and explicit port, for example
+
+```sh
+python -m playground.server --port 18445 --shadowpacer-url http://127.0.0.1:18431
+```
+
+Open [Shadow Pacer in Explorer](http://127.0.0.1:18445/?product=shadowpacer_live). You can also set `AGENTX_EXPLORER_SHADOWPACER_URL` instead of the flag. The live view reads the service's contract, scenarios and optional agent prompt. Checks invoke read-only examples and send a check report when feedback is enabled. Both check reports and manual feedback go to the service. Refresh reloads the contract without changing service state. If the service is unreachable, the view reports `DEGRADED_UNKNOWN`.
+
 ## What did discovery cost?
 
 S0 is a **protocol_microbenchmark**. Its scripted calls measure protocol overhead. They cannot establish whether a model discovers useful scenarios or benefits from AgentX.

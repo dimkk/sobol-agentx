@@ -177,6 +177,7 @@
       color: #854000;
       background: #fff0c8;
     }
+    .unsupported,
     .fail {
       color: #9e342c;
       background: #ffedea;
@@ -538,6 +539,32 @@
     #proof {
       margin-top: 12px;
     }
+    body.native #intro, body.native #contract { display: none; }
+    #owner { max-width: 1000px; margin: auto; }
+    #owner h2 { font-size: 24px; }
+    #owner .lead {
+      font: clamp(22px, 2.4vw, 29px)/1.32 Georgia, serif;
+      margin-bottom: 20px;
+    }
+    #owner .columns { grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); }
+    #owner article { padding: 20px 0 12px; border-top: 1px solid var(--line); }
+    #owner article h3 { font-size: 19px; line-height: 1.3; margin: 8px 0; }
+    #owner article p { margin: 5px 0; }
+    #owner .number { color: var(--teal); font: bold 15px var(--mono); }
+    #owner .answer { border-left: 3px solid var(--teal); padding-left: 14px; margin: 14px 0; }
+    #owner button { background: var(--teal); color: white; margin-top: 8px; }
+    #owner summary { color: var(--muted); }
+    #agentProfile { border-top: 4px solid var(--teal); }
+    #agentProfile .choices { gap: 6px; margin: 12px 0; }
+    #agentProfile .choices button { margin: 0; }
+    #agentProfile button[aria-pressed="false"] { background: white; color: var(--ink); }
+    #agentProfile button[aria-pressed="true"] { border-color: var(--teal); }
+    #agentProfile button:hover:enabled { background: #084c47; color: white; }
+    #agentProfile .copy { margin: 8px 0 14px; }
+    #agentProfile .copy button { background: var(--ink); margin: 0; color: white; }
+    #agentProfile p { max-width: 80ch; }
+    #agentProfile details:last-child { margin-bottom: 0; }
+    #mode.gated, #mode.fail { color: inherit; border-color: transparent; }
   </style>
   <header>
     <div class="bar">
@@ -550,7 +577,7 @@
         />
       </svg>
       <h1>AgentX <span>Explorer</span></h1>
-      <a href="#inspector">Technical Inspector ↓</a>
+      <a id="jump" href="#inspector">Technical Inspector ↓</a>
     </div>
     <details open id="intro">
       <summary>
@@ -588,12 +615,13 @@
   </header>
   <main>
     <div class="row heading">
-      <label>Product<select id="product"></select></label>
+      <label><span id="productLabel">Product</span><select id="product"></select></label>
       <small class="tag" id="mode"></small>
       <button id="reset" type="button">Reset Sandbox</button>
     </div>
     <p id="about"></p>
     <p id="error" role="alert"></p>
+    <div id="owner" lang="ru" hidden></div>
     <div id="contract" hidden>
       <section id="value" class="block">
         <h2>1. Value</h2>
@@ -651,15 +679,15 @@
         <div id="comparisons"></div>
       </section>
       <section id="feedback" class="block">
-        <h2>6. Feedback</h2>
+        <h2 id="feedbackTitle">6. Feedback</h2>
         <p id="route"></p>
         <form id="report" hidden>
           <div class="row">
-            <label>Category<select id="category"></select></label>
-            <label>Severity<select id="severity"></select></label>
+            <label><span id="categoryLabel">Category</span><select id="category"></select></label>
+            <label><span id="severityLabel">Severity</span><select id="severity"></select></label>
           </div>
           <label
-            >Describe the gap or defect without personal data or secrets
+            ><span id="messageLabel">Describe the gap or defect without personal data or secrets</span>
             <input id="message" maxlength="1000" required pattern=".*\S.*" />
           </label>
           <button id="send">Send sandbox feedback</button>
@@ -703,7 +731,24 @@
   <script>
     "use strict";
     function statusClass(status) {
-      return ["supported", "gated", "unsupported"].includes(status) ? "tag " + status : "tag";
+      if (["supported", "gated", "unsupported"].includes(status)) return "tag " + status;
+      if (["LIVE", "LIVE_NATIVE_AGENTX"].includes(status)) return "tag supported";
+      if (["DEGRADED_UNKNOWN", "GATED_WRITE_SCOPE", "LIMITATION"].includes(status)) return "tag gated";
+      if (status === "BACKEND_UNAVAILABLE") return "tag fail";
+      return "tag";
+    }
+    const modeLabels = new Map([
+      ["LIVE_NATIVE_AGENTX", "Живые данные"], ["LIVE", "Живые данные"],
+      ["DETERMINISTIC_SANDBOX", "Демо-песочница"], ["RECORDED_REPLAY", "Запись демонстрации"],
+      ["GATED_WRITE_SCOPE", "Нужно право на запись"], ["gated", "Доступ ограничен"],
+      ["LIMITATION", "Не поддерживается"], ["unsupported", "Не поддерживается"],
+      ["DEGRADED_UNKNOWN", "Данные неполные"], ["BACKEND_UNAVAILABLE", "Нет связи"],
+    ]);
+    function setBadge(badge, mode, ...codes) {
+      badge.className = statusClass(mode);
+      badge.textContent = modeLabels.get(mode) || "Нет данных";
+      badge.title = [...new Set([mode, ...codes].filter(Boolean))].join(" · ");
+      return badge;
     }
     const $ = (id) => document.getElementById(id),
       replay = document.documentElement.dataset.replay === "yes";
@@ -728,6 +773,7 @@
       readers = [],
       generation = 0;
     const product = () => $("product").value;
+    const native = () => $("product").selectedOptions[0]?.dataset.mode === "LIVE_NATIVE_AGENTX";
     async function api(url, body) {
       const res = await fetch(
         url,
@@ -739,6 +785,11 @@
             }
           : {},
       );
+      if (res.status === 503 && native()) {
+        setBadge($("mode"), "BACKEND_UNAVAILABLE", "DEGRADED_UNKNOWN");
+        throw Error("Нет связи с Shadow Pacer. Попробуйте обновить данные.");
+      }
+      if (!res.ok && native()) throw Error("Запрос не выполнен. Обновите данные и повторите проверку.");
       if (!res.ok)
         throw Error(
           "Request failed (" + res.status + "). Check the input and retry.",
@@ -798,6 +849,246 @@
         box.append(card);
       }
     }
+    function entryPrompt(contract, key) {
+      for (const group of [contract.onboarding_prompts, contract.entry_prompts]) {
+        for (const name of [key, "entry_" + key]) {
+          const item = group?.[name];
+          const text = typeof item === "string" ? item : item?.prompt;
+          if (typeof text === "string" && text.trim()) return text;
+        }
+      }
+      return "";
+    }
+    function agentProfile(contract) {
+      const profile = contract.standalone_agent_profile;
+      if (!profile?.system_prompt && !contract.onboarding_prompts && !contract.entry_prompts) return;
+      const panel = node("section", undefined, "block");
+      panel.id = "agentProfile";
+      panel.lang = "ru";
+      const variants = [
+        {
+          label: "Обычный агент (без Matryoshka)",
+          text: entryPrompt(contract, "without_matryoshka"),
+          help: "Обычный агент следует текстовым правилам. Он может ошибиться или забыть шаг. Сам Shadow Pacer всё равно не даст слить секреты, тихо подменить модель или превысить лимиты.",
+        },
+        {
+          label: "С Matryoshka",
+          text: entryPrompt(contract, "with_matryoshka"),
+          help: "Matryoshka автоматически проверяет действия агента. Если он попытается нарушить правило, она сама его остановит.",
+        },
+      ];
+      panel.append(node("h2", "Подключить через своего агента (Промпт-вход)"));
+      const first = variants.find(v => v.text);
+      if (first) {
+        const choices = node("div", undefined, "row choices");
+        choices.setAttribute("role", "group");
+        choices.setAttribute("aria-label", "Выберите агента");
+        const help = node("p"), status = node("span", undefined, "muted");
+        help.setAttribute("aria-live", "polite");
+        status.setAttribute("role", "status");
+        const actions = node("div", undefined, "row copy");
+        const copy = node("button", "Скопировать промпт-вход");
+        actions.append(copy, status);
+        const preview = node("details"), prompt = node("pre");
+        preview.append(node("summary", "Показать промпт-вход целиком"), prompt);
+        function choose(selected) {
+          for (const v of variants) v.button.setAttribute("aria-pressed", v === selected);
+          help.textContent = selected.help;
+          prompt.textContent = selected.text;
+          status.textContent = "";
+        }
+        for (const v of variants) {
+          v.button = node("button", v.label);
+          v.button.disabled = !v.text;
+          if (!v.text) v.button.textContent += " · Нет данных";
+          v.button.onclick = () => choose(v);
+          choices.append(v.button);
+        }
+        choose(first);
+        copy.onclick = async () => {
+          const text = prompt.textContent;
+          try {
+            await navigator.clipboard.writeText(text);
+            if (prompt.textContent === text) status.textContent = "Скопировано. Вставьте в чат с агентом.";
+          } catch {
+            if (prompt.textContent !== text) return;
+            preview.open = true;
+            window.getSelection()?.selectAllChildren(prompt);
+            status.textContent = "Скопируйте выделенный текст вручную.";
+          }
+        };
+        panel.append(
+          node("p", "Отправьте этот промпт своему агенту. Он установит или подключит Shadow Pacer и настроит Pacer."),
+          choices, help, actions, preview,
+        );
+      } else {
+        panel.append(node("p", "Shadow Pacer не прислал промпт-вход. Попробуйте обновить данные."));
+      }
+      if (typeof profile?.system_prompt === "string" && profile.system_prompt.trim()) {
+        const rawProfile = node("details");
+        rawProfile.append(node("summary", "Системный промпт для обычного агента"), node("pre", profile.system_prompt));
+        panel.append(rawProfile);
+      }
+      return panel;
+    }
+    // Present reported measurements verbatim. Never derive capacity, cost or acceptance.
+    function observations(data) {
+      const labels = {
+        status: "Состояние", driver: "Источник", freshness: "Свежесть данных",
+        window_id: "Период", remaining_pct: "Остаток, %", reset_utc: "Обновление (UTC)",
+        state: "Состояние", stale: "Данные устарели", remaining: "Остаток", unit: "Единица",
+        effort: "Уровень рассуждения", total_tokens: "Токены", accepted_units: "Принято",
+        tokens_per_accepted_result: "Токенов на принятый результат", rate_card_stale: "Тариф устарел",
+        selected_upstream_model: "Выбранная модель", zero_substitution: "Без подмены модели",
+      };
+      const words = new Map([
+        [null, "неизвестно"], [true, "да"], [false, "нет"], ["UNKNOWN", "неизвестно"],
+        ["NOT_RUN", "не проверено"], ["STALE", "устарело"], ["FAIL", "ошибка"],
+        ["WARN", "есть замечания"], ["PASS", "проверено"],
+      ]);
+      const rows = [];
+      function visit(value, depth) {
+        if (!value || typeof value !== "object" || depth > 6 || rows.length >= 12) return;
+        const row = [];
+        for (const [key, label] of Object.entries(labels)) {
+          const field = value[key];
+          if (field === undefined || (field && typeof field === "object")) continue;
+          row.push(label + " · " + (words.get(field) ?? field));
+        }
+        if (row.length) rows.push(row.join("   /   "));
+        for (const key of ["instances", "model_groups", "windows", "by_effort"])
+          if (Array.isArray(value[key])) for (const child of value[key]) visit(child, depth + 1);
+      }
+      visit(data, 0);
+      return rows;
+    }
+    const feedbackUnavailable = "Журнал отзывов сейчас не подключён.";
+    function gateReason(s) {
+      if (s.data_mode === "GATED_WRITE_SCOPE")
+        return "Нужен токен с правом записи, чтобы менять настройки или записывать решения.";
+      if (s.reason === "ledger_not_configured") return "Журнал операций сейчас не подключён.";
+      if (s.reason === "routes_not_configured") return "Для моделей ещё не настроены маршруты.";
+      return "Shadow Pacer ограничил доступ к этой проверке. Уточните причину у владельца.";
+    }
+    function ownerCard(s) {
+      const card = node("article"), meta = node("div", undefined, "row");
+      const unsupported = s.status === "unsupported";
+      const mode = s.data_mode || (unsupported ? "LIMITATION" : s.provenance || spec.provenance);
+      if (!unsupported) meta.append(node("span", s.id, "number"));
+      if (s.consumer) meta.append(node("span", s.consumer, "tag"));
+      const badgeMode = unsupported ? "unsupported"
+        : s.status === "gated" && mode !== "GATED_WRITE_SCOPE" ? "gated" : mode;
+      meta.append(setBadge(node("span"), badgeMode, mode, s.status, s.reason));
+      card.append(meta, node("h3", s.question || s.title));
+      if (unsupported) {
+        card.append(node("p", s.honest_limitations?.join(" ") || s.pacer_boundary || s.reason));
+        return card;
+      }
+      for (const [label, text] of [
+        ["Что вы получите", s.expected_outcome],
+        ["Чем это полезно", s.user_value],
+        ["Кто решает", s.pacer_boundary],
+      ]) {
+        if (!text) continue;
+        const line = node("p");
+        line.append(node("strong", label + ". "), text);
+        card.append(line);
+      }
+      for (const limit of s.honest_limitations || s.limitations || [])
+        card.append(node("p", limit, "muted"));
+      const example = s.technical_details?.examples?.[0] || s.examples?.[0];
+      const tool = example?.tool_name || example?.input?.tool;
+      const answer = node("div");
+      answer.setAttribute("aria-live", "polite");
+      const info = detail("Технические детали", {
+        scenario: s, tools: spec.tools.filter(t => s.callable_tools?.includes(t.name)),
+      });
+      if (s.status === "gated") {
+        card.append(node("p", gateReason(s), "muted"));
+      } else if (tool && tool === spec.feedback?.action) {
+        if (spec.feedback.enabled) {
+          const link = node("a", "Оставить отзыв");
+          link.href = "#feedback";
+          card.append(link);
+        } else card.append(node("p", feedbackUnavailable, "muted"));
+      } else if (s.status === "supported" && tool && s.runnable) {
+        const button = node("button", "Проверить вживую");
+        button.onclick = async () => {
+          button.disabled = true;
+          answer.textContent = "Проверяем…";
+          const current = spec;
+          try {
+            const report = await api("/api/products/" + product() + "/run", {scenario: s.id});
+            if (current !== spec) return;
+            const r = report.result;
+            const source = r.provenance || r.data?.provenance || "DEGRADED_UNKNOWN";
+            const summary = r.human_summary || r.data?.human_summary || r.summary || r.data?.summary;
+            answer.className = "answer";
+            answer.replaceChildren(setBadge(node("span"), source));
+            if (typeof summary === "string") answer.append(node("p", summary));
+            else {
+              const facts = observations(r.data);
+              if (facts.length) answer.append(bullets(facts));
+            }
+            answer.append(node("p", !report.passed
+              ? "Проверка не подтвердила ожидаемый результат."
+              : source === "LIVE" && s.data_mode === "LIVE" ? "Сервис ответил. Сверьте показания с ожидаемым результатом."
+              : "Часть данных недоступна. Полный результат не подтверждён."));
+            for (const text of r.honest_limitations || r.data?.honest_limitations || [])
+              answer.append(node("p", text, "muted"));
+            if (report.receipt) {
+              showReceipt(report.receipt);
+              if (!report.receipt.receipt_id)
+                answer.append(node("p", "Отчёт о проверке не подтверждён.", "muted"));
+            }
+            info.querySelector("pre").replaceWith(raw({scenario: s, report}));
+          } catch (e) {
+            if (current === spec) answer.textContent = e.message;
+          } finally {
+            button.disabled = false;
+          }
+        };
+        card.append(button, answer);
+      }
+      card.append(info);
+      return card;
+    }
+    function drawOwner() {
+      spec = specs.agentx;
+      const root = $("owner"), value = spec.value;
+      setBadge($("mode"), spec.mode, spec.provenance);
+      const block = (title) => {
+        const section = node("section", undefined, "block");
+        section.append(node("h2", title));
+        root.append(section);
+        return section;
+      };
+      const intro = block("Shadow Pacer · факты и защита");
+      const roles = node("div", undefined, "columns");
+      roles.append(
+        fact("Для кого", value.audience),
+        fact("Зачем это нужно", value.why),
+        fact("Pacer и владелец · решения и расписание", value.not_for),
+      );
+      intro.append(node("p", value.outcome, "lead"), roles);
+      if (spec.constraints?.limitations?.length)
+        intro.append(bullets(spec.constraints.limitations));
+      const setup = agentProfile(spec);
+      if (setup) root.append(setup);
+      const tasks = block("Что вы хотите узнать?");
+      if (spec.feedback?.enabled)
+        tasks.append(node("p", "Каждая проверка отправляет в Shadow Pacer короткий отчёт о результате.", "muted"));
+      const limits = block("Чего Shadow Pacer не делает");
+      for (const s of spec.scenarios)
+        (s.status === "unsupported" ? limits : tasks).append(ownerCard(s));
+      const proof = block("Как проверить результат");
+      const v = spec.verification;
+      proof.append(node("h3", v.question || v.method), bullets(v.acceptance_criteria || v.criteria || []));
+      proof.append(detail("Технические детали", spec));
+      root.append($("feedback"));
+      drawFeedback();
+      root.hidden = false;
+    }
     function scenarioTitle(s, index) {
       const number = String(s.number ?? index + 1).padStart(2, "0");
       return number + ". " + s.title;
@@ -806,7 +1097,7 @@
       clear();
       spec = specs.agentx;
       $("contract").hidden = false;
-      $("mode").textContent = spec.mode;
+      setBadge($("mode"), spec.mode);
       $("about").textContent =
         spec.summary +
         (replay
@@ -923,16 +1214,22 @@
       }
     }
     function drawFeedback() {
-      const f = spec.feedback;
+      const f = spec.feedback, live = native();
+      $("feedbackTitle").textContent = live ? "Обратная связь" : "6. Feedback";
+      $("categoryLabel").textContent = live ? "Тема" : "Category";
+      $("severityLabel").textContent = live ? "Важность" : "Severity";
+      $("messageLabel").textContent = live ? "Что не так? Не указывайте личные данные и секреты."
+        : "Describe the gap or defect without personal data or secrets";
+      $("send").textContent = live ? "Отправить отзыв" : "Send sandbox feedback";
       const tool = spec.tools.find((t) => t.name === f?.action);
       $("action").replaceChildren();
-      $("receipt").textContent = "No receipt yet.";
+      $("receipt").textContent = live ? "" : "No receipt yet.";
       $("report").hidden = true;
       $("message").value = "";
-      $("route").textContent = "Feedback is unavailable for this product.";
+      $("route").textContent = live ? feedbackUnavailable : "Feedback is unavailable for this product.";
       if (!tool) return;
       $("action").append(
-        detail("FeedbackRouter · " + f.action, {
+        detail(live ? "Технические детали" : "FeedbackRouter · " + f.action, {
           input: tool.inputSchema,
           receipt: f.receipt,
         }),
@@ -944,15 +1241,30 @@
         ". Run a scenario to inspect its check receipt. A receipt acknowledges feedback only." +
         (replay ? " This recording cannot send new reports." : "");
       if (replay) return;
+      if (live) $("route").textContent = "Shadow Pacer сохранит отзыв и вернёт номер записи.";
+      const labels = {
+        bug: "Ошибка", unclear_contract: "Непонятный ответ", missing_capability: "Не хватает функции",
+        inefficient_scenario: "Лишние шаги", wrong_boundary: "Неверное ограничение", other: "Другое",
+        low: "Низкая", medium: "Средняя", high: "Высокая", critical: "Критическая",
+      };
       for (const key of ["category", "severity"]) {
         $(key).replaceChildren();
         for (const option of tool.inputSchema.properties[key].enum)
-          $(key).add(new Option(option, option));
+          $(key).add(new Option(live ? labels[option] || option : option, option));
       }
       $("report").hidden = false;
       $("send").disabled = false;
     }
     function showReceipt(response) {
+      if (native()) {
+        const saved = response.receipt_id && (response.recorded || response.deduplicated);
+        const label = response.deduplicated ? "Уже получено" : "Отзыв сохранён";
+        $("receipt").replaceChildren(
+          node("strong", saved ? label + " · " + response.receipt_id : "Сохранение не подтверждено."),
+          detail("Технические детали квитанции", response),
+        );
+        return;
+      }
       $("receipt").replaceChildren(
         node(
           "strong",
@@ -1282,6 +1594,20 @@
       $("run").disabled = true;
       $("contract").hidden = true;
       specs = spec = null;
+      const live = native();
+      document.body.classList.toggle("native", live);
+      $("owner").hidden = true;
+      $("agentProfile")?.remove();
+      $("inspector").before($("feedback"));
+      $("owner").replaceChildren();
+      $("jump").href = live ? "#feedback" : "#inspector";
+      $("jump").textContent = live ? "Обратная связь ↓" : "Technical Inspector ↓";
+      $("productLabel").textContent = live ? "Продукт" : "Product";
+      $("mode").textContent = live ? "Подключение…" : "";
+      $("mode").className = "tag";
+      $("mode").title = "";
+      $("about").textContent = "";
+      if (!replay) $("reset").textContent = live ? "Обновить живые данные" : "Reset Sandbox";
       const ticket = generation;
       const k = product();
       if (replay && !Object.hasOwn(bundle.specs, k))
@@ -1291,7 +1617,12 @@
         : await api("/api/products/" + k + "/discover");
       if (ticket === generation && k === product()) {
         specs = data;
-        draw();
+        if (live) drawOwner();
+        else {
+          draw();
+          const setup = agentProfile(spec);
+          if (setup) $("feedback").before(setup);
+        }
       }
     }
     $("example").onchange = fields;
@@ -1325,7 +1656,7 @@
       try {
         if (!replay) await api("/api/products/" + product() + "/reset", {});
         await load();
-        $("stats").textContent = replay ? "Replay cleared." : "Sandbox reset.";
+        if (!native()) $("stats").textContent = replay ? "Replay cleared." : "Sandbox reset.";
       } catch (e) {
         error(e);
       }
@@ -1337,7 +1668,16 @@
         $("reset").textContent = "Clear Replay";
       }
       const products = replay ? bundle.products : await api("/api/products");
-      for (const p of products) $("product").add(new Option(p.name, p.id));
+      const requested = new URLSearchParams(location.search).get("product");
+      for (const p of products) {
+        const name = p.id === "shadowpacer_live" ? "Shadow Pacer · Живые данные"
+          : p.id === "shadowpacer" && p.mode === "DETERMINISTIC_SANDBOX" ? "Shadow Pacer · Демо-песочница"
+          : p.name;
+        const option = new Option(name, p.id);
+        option.dataset.mode = p.mode;
+        $("product").add(option);
+      }
+      if (products.some((p) => p.id === requested)) $("product").value = requested;
       await load();
       benchmark(replay ? bundle.s0 : await api("/api/s0/results"));
     }

@@ -9,6 +9,8 @@ from time import perf_counter
 from sobol_agentx import InMemoryMcpClient, result_structured
 from sobol_agentx.mcp.protocol import TOOL_DISCOVER, TOOL_REPORT_FEEDBACK, TOOL_SCENARIO_DETAIL
 
+from .remote import NATIVE, PROMPT_FIELDS, RemoteAgentXMcpClient
+
 ROOT = Path(__file__).resolve().parents[1]
 AX = {TOOL_DISCOVER, TOOL_REPORT_FEEDBACK, TOOL_SCENARIO_DETAIL}
 SANDBOX = "DETERMINISTIC_SANDBOX"
@@ -90,10 +92,45 @@ class Probe:
         return result
 
 
-def discover(target, view="agentx"):
+def discover(target, view="agentx", *, native_spec=None):
     probe = target if isinstance(target, Probe) else Probe(target, view)
-    tools = probe.tools()
+    tools = native_spec["tools"] if native_spec is not None else probe.tools()
     names = {t["name"] for t in tools}
+    native = isinstance(probe.client, RemoteAgentXMcpClient)
+    if native:
+        contract = native_spec
+        if contract is None:
+            start = perf_counter()
+            contract = probe.client.contract()
+            probe.record("contract + scenarios", {}, contract, start, True)
+        reads = {c["name"] for c in contract["capabilities"] if c.get("read_only") is True}
+        if probe.view == "agentx":
+            for story in contract["scenarios"]:
+                details = story.get("technical_details") or story
+                examples = details.get("examples") or []
+                first = examples[0] if examples else {}
+                tool = first.get("tool_name") or first.get("input", {}).get("tool")
+                story["runnable"] = (
+                    story["status"] == "supported"
+                    and tool in reads
+                    and tool in names
+                    and tool in story.get("callable_tools", [])
+                )
+            feedback = contract.get("feedback")
+            if feedback:
+                feedback["action"] = feedback.get("tool_name", TOOL_REPORT_FEEDBACK)
+                feedback["enabled"] = (
+                    feedback.get("enabled") is True and feedback["action"] in names
+                )
+            return {
+                **contract,
+                "tools": tools,
+                "view": probe.view,
+                "feedback": feedback,
+                "mode": NATIVE if contract.get("provenance") == "LIVE" else "DEGRADED_UNKNOWN",
+            }
+        tools = [t for t in tools if t["name"] in reads - AX]
+        names = {t["name"] for t in tools}
     catalog = probe.call(TOOL_DISCOVER, {}, discovery=True) if TOOL_DISCOVER in names else {}
     stories = []
     for row in catalog.get("scenarios", []):
@@ -158,11 +195,12 @@ def discover(target, view="agentx"):
     return {
         "summary": catalog.get("summary", "Flat MCP tools"),
         "view": probe.view,
-        "mode": getattr(probe.app, "backend_mode", SANDBOX),
+        "mode": NATIVE if native else getattr(probe.app, "backend_mode", SANDBOX),
         "capabilities": capabilities,
         "contract_version": catalog.get("contract_version"),
         "value": catalog.get("value"),
         "verification": catalog.get("verification"),
+        **{key: catalog[key] for key in PROMPT_FIELDS if key in catalog},
         "constraints": constraints,
         "caller": constraints or None,
         "tools": tools,
