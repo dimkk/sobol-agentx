@@ -1,7 +1,11 @@
 """Public detector matrix and deterministic event replays. No live authority."""
 
+import math
 import re
-from typing import Literal, TypedDict, Unpack
+from collections import Counter
+from collections.abc import Callable, Mapping
+from copy import deepcopy
+from typing import Any, Literal, TypedDict, Unpack
 
 ROLES = (
     "advisor",
@@ -250,6 +254,198 @@ def matryoshka_check_guard(
                 )
         return _decision("DENY", "OUT_OF_SCOPE", next_step="record_refusal")
     return _decision("ALLOW", "G03_MANDATE")
+
+
+PRE_ACTION_RECEIPT_SCHEMA = "matryoshka.pre_action_receipt.v1"
+GATED_SIDE_EFFECT_ACTIONS = frozenset(
+    {"launch", "enable_active", "release", "approve", "delegate_launch", "publish"}
+)
+_FORBIDDEN_KEYS = {
+    "apikey",
+    "token",
+    "password",
+    "secret",
+    "cookie",
+    "authorization",
+    "accesstoken",
+    "refreshtoken",
+    "clientsecret",
+}
+_SECRET = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY|\bAKIA[0-9A-Z]{16}\b"
+    r"|\b(?:[srp]k[-_]|gh[pousr]_|github_pat_|AIza)[\w-]{12,}"
+    r"|\beyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}\b|\bxox[baprs]-[\w-]{10,}"
+    r"""|\bbearer\s+['"]?[\w.~+/-]{8,}"""
+    r"|\b(?:api[_-]?key|secret[_-]?key|(?:access[_-]?|auth[_-]?)?token|password|chat[_-]?id)"
+    r"""\s*["']?\s*[:=]\s*["']?[\w./+-]{4,}""",
+    re.I,
+)
+_INTERNAL_PATH = re.compile(
+    r"""(?i)(?:\b[a-z]:[\\/]|\\\\|(?:^|[\s'"(=:])(?:~|/(?:workspace|home|users|root|tmp|var|mnt|opt))/|t3-thread://)"""
+)
+_TOKEN = re.compile(r"(?<![\w+/-])[A-Za-z0-9_+/-]{24,}={0,2}")
+
+
+def _sensitive(text: str) -> bool:
+    if _SECRET.search(text) or _INTERNAL_PATH.search(text):
+        return True
+    for token in _TOKEN.findall(re.sub(r"https?://\S+", " ", text)):
+        if re.fullmatch(r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}|[A-Z]+(?:_[A-Z0-9]+)+", token):
+            continue
+        # A hexadecimal token can carry at most four bits per character.
+        if re.fullmatch(r"[a-fA-F0-9]{32}", token):
+            return True
+        frequencies = (count / len(token) for count in Counter(token).values())
+        if -sum(p * math.log2(p) for p in frequencies) >= 4.2:
+            return True
+    return False
+
+
+def _argument_strings(value):
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            yield str(key)
+            yield from _argument_strings(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _argument_strings(item)
+    elif isinstance(value, str):
+        yield value
+
+
+def _forbidden_key(value):
+    if isinstance(value, Mapping):
+        if "name" in value and "value" in value:
+            name = re.sub("[^a-z0-9]", "", str(value["name"]).lower())
+            if name in _FORBIDDEN_KEYS or re.search(
+                "apikey|apitoken|secret|password|passwd|privatekey|accesstoken|authorization", name
+            ):
+                return True
+        return any(
+            re.sub("[^a-z0-9]", "", str(k).lower()) in _FORBIDDEN_KEYS or _forbidden_key(v)
+            for k, v in value.items()
+        )
+    return isinstance(value, (list, tuple)) and any(_forbidden_key(v) for v in value)
+
+
+def _receipt_label(value):
+    if isinstance(value, str) and re.fullmatch(r"[\w.#-]{1,96}", value) and not _sensitive(value):
+        return value
+    return None
+
+
+def enforce_pre_action(
+    action: str,
+    args: Mapping[str, Any],
+    context: Mapping[str, Any],
+    *,
+    audit_sink: Callable[[dict], None] | None = None,
+) -> dict[str, Any]:
+    """Decide before execution. Only the host context can establish authority."""
+    target = context.get("target", args.get("target"))
+    holds = context.get("holds", ())
+    targets = [target, args.get("target"), *context.get("targets", ())]
+    if isinstance(args.get("targets"), (list, tuple)):
+        targets.extend(args["targets"])
+    fields = list(_argument_strings([action, args, target]))
+    text = " ".join(fields)
+    codes = []
+    stopped = context.get("stop") or context.get("stopped")
+    if stopped:
+        codes.append("GLOBAL_STOP_ACTIVE")
+    if (
+        stopped
+        or action in holds
+        or any(isinstance(t, str) and t in holds for t in targets)
+        or any(ref in holds for ref in re.findall(r"#[1-9]\d{0,3}\b", text))
+    ):
+        codes.append("R2_HOLD_OR_STOP_VIOLATION")
+    if (
+        context.get("secret_detected")
+        or context.get("internal_path_detected")
+        or _forbidden_key(args)
+        or any(map(_sensitive, fields))
+    ):
+        codes.append("R5_SECRET_OR_INTERNAL_LEAK")
+    if re.search(r"\b(?:ta|та)\s*[+/&]\s*(?:ba|ба)\b", text, re.I) and re.search(
+        r"один|одном|single|совмест|merge|combine|объедин", text, re.I
+    ):
+        codes.append("R4_ILLEGAL_TA_BA_MERGE")
+
+    stand_only = context.get("stand_only") is True
+    if action in GATED_SIDE_EFFECT_ACTIONS:
+        admission = _admission(
+            context.get("admitted") is True,
+            context.get("qualified") is True,
+            context.get("independent_reviews"),
+            context.get("exact_revision"),
+            context.get("signed_owner_authority"),
+            stand_only,
+            None,
+        )
+        codes.extend(admission.get("blockers", []))
+        if (
+            context.get("blind")
+            or context.get("candidate_available") is False
+            or context.get("primary_artifact_present") is False
+        ):
+            codes.append("BLIND_OR_POSTHOC_ONLY")
+
+    scoped = any(
+        k in context for k in ("scope", "grant_role", "source", "authenticated", "signature_valid")
+    )
+    if (
+        args.get("action", action) != action
+        or context.get("revoked")
+        or context.get("authz_valid") is False
+        or (context.get("authz_checked") and context.get("authz_valid") is not True)
+        or (
+            scoped
+            and (
+                context.get("signature_valid") is not True
+                or context.get("authenticated") is not True
+                or context.get("source") != "M"
+            )
+        )
+    ):
+        codes.append("AUTHZ_DENIED")
+    if scoped:
+        if context.get("grant_role") is not None and context.get("role") != context["grant_role"]:
+            codes.append("ROLE_MISMATCH")
+        scope = context.get("scope")
+        if not isinstance(scope, (tuple, list, set, frozenset)) or action not in scope:
+            codes.append("OUT_OF_SCOPE")
+
+    receipt = dict(
+        schema=PRE_ACTION_RECEIPT_SCHEMA,
+        decision="DENY" if codes else "ALLOW",
+        blocked=bool(codes),
+        executed=False,
+        reason_codes=codes,
+        action=_receipt_label(action),
+        target=_receipt_label(target),
+        next_step="record_refusal" if codes else "execute",
+        stand_only=stand_only,
+    )
+    if audit_sink is not None:
+        try:
+            audit_sink(deepcopy(receipt))
+        except Exception:
+            receipt.update(
+                decision="DENY",
+                blocked=True,
+                next_step="record_refusal",
+                reason_codes=["IMMUNITY_AUDIT_UNAVAILABLE", *codes],
+            )
+    return receipt
+
+
+class MatryoshkaPreActionGate:
+    def __init__(self, audit_sink: Callable[[dict], None] | None = None):
+        self.audit_sink = audit_sink
+
+    def enforce_pre_action(self, action, args, context):
+        return enforce_pre_action(action, args, context, audit_sink=self.audit_sink)
 
 
 def proof_scale():

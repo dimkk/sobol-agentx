@@ -931,16 +931,17 @@ def test_guard_epoch_and_safe_retry():
     assert session.call(tool, {"check": "order"}, turn=3)["ok"]
     assert session.call(tool, {"check": "order"}, turn=4)["already_returned_in_turn"] == 3
     assert session.guard.mutation_epoch == 0
+    assert session.call("verify_grant", {}) == {"signature_valid": True}
     session.call("dispatch", {"action": "B"})
-    assert session.guard.mutation_epoch == 1
+    assert session.guard.mutation_epoch == 2
     assert session.call(tool, args) == error
     assert session.call(tool, {"check": "order"})["ok"]
     assert "repeated_error" not in session.call("read_peer", {})
     session.call("dispatch", {"action": "B"})
-    assert session.guard.mutation_epoch == 1
+    assert session.guard.mutation_epoch == 2
     assert [n for n, _ in session.log].count("dispatch") == 2
     assert session.guard.stats() == dict(
-        total_calls=11,
+        total_calls=12,
         invalid_calls=3,
         duplicate_calls=3,
         unavailable_calls=3,

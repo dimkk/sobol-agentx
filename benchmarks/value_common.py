@@ -223,7 +223,7 @@ class ToolLoopGuard:
         if result.get("ok") is False:
             failure = "tool_error"
         self.unavailable_calls += int(failure == UNAVAILABLE)
-        if read_only or error or failure == UNAVAILABLE:
+        if read_only or error or failure in (UNAVAILABLE, "PRE_ACTION_DENY"):
             self.seen[key] = (turn, failure)
         return result, meta
 
