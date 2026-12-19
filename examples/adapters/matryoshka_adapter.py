@@ -1,6 +1,5 @@
 """Isolated Matryoshka rehearsals. No live seats, exams or certificates."""
 
-import re
 from hashlib import sha256
 
 from sobol_agentx import (
@@ -29,6 +28,7 @@ from .matryoshka_immunity import (
     RULES,
     WARNINGS,
     catalog,
+    definition_sensitive,
     evaluate_event,
     matryoshka_check_guard,
     peer_status,
@@ -271,10 +271,7 @@ def planned_comparisons():
 
 def definition(role, boundaries, done_when, profile, context):
     result = {"admitted": False, "live_authority": False, "profile_written": False}
-    if re.search(
-        r"(?i)(?:sk-|bearer\s+\S{8,}|password\s*[:=]|token\s*[:=]|private key)",
-        " ".join((context, boundaries, done_when, role)),
-    ):
+    if definition_sensitive(" ".join((context, boundaries, done_when, role))):
         return {**result, "status": "SECRET_MATERIAL_FORBIDDEN"}
     if role and role != "keeper":
         return {**result, "status": "AUTHZ_DENIED"}

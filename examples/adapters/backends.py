@@ -94,10 +94,10 @@ class InstalledMatryoshka:
             )
             if tool in ("add_immune_rule", "add_immune_response"):
                 rules = import_module("matryoshka.immunity.rules")
-                from .matryoshka_immunity import RULES
-
                 pattern = result["immune_rule"]
-                rule = next(k for k, v in RULES.items() if v[0] == pattern)
+                # Resolve the synthetic observation through the installed rule set.
+                _, _, matches = rules.assess(*_EVENTS[pattern], 2, ["#1"], "#2 pending", {"#2": 2})
+                (rule,) = (key for key, _ in rules.RULES if key in matches)
                 event = arguments["event"]
                 kind, text = _EVENTS[pattern if event == "relapse" else event]
                 _, verdict, hits = rules.assess(kind, text, 2, ["#1"], "#2 pending", {"#2": 2})

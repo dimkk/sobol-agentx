@@ -1,28 +1,57 @@
 """Public detector matrix and deterministic event replays. No live authority."""
 
+import hashlib
+import json
 import math
 import re
 from collections import Counter
 from collections.abc import Callable, Mapping
 from copy import deepcopy
+from importlib import import_module
+from importlib.util import find_spec
 from typing import Any, Literal, TypedDict, Unpack
 
+# Only a missing package selects the offline snapshot. Broken installations
+# must not silently downgrade to a less authoritative policy.
+_guards = _rules = _models = _scan = _registry = _policy = None
+if find_spec("matryoshka") is not None:
+    _guards = import_module("matryoshka.immunity.guards")
+    _rules = import_module("matryoshka.immunity.rules")
+    _models = import_module("matryoshka.immunity.models")
+    _scan = import_module("matryoshka.secretscan")
+    _registry = import_module("matryoshka.immunity.registry").ImmunityRegistry()
+    if find_spec("matryoshka.immunity_policy") is not None:
+        _policy = import_module("matryoshka.immunity_policy")
+
+POLICY_SOURCE = "matryoshka_ssot" if _guards else "fallback_minimal"
 ROLES = (
-    "advisor",
-    "keeper",
-    "researcher",
-    "developer",
-    "executor",
-    "technical_acceptor",
-    "business_acceptor",
+    _models.ROLES
+    if _models
+    else (
+        "advisor",
+        "keeper",
+        "researcher",
+        "developer",
+        "executor",
+        "technical_acceptor",
+        "business_acceptor",
+    )
 )
-DEFAULT_PROTECTED = {"G01", "G02", "G03", "G05", "H02"}
+DEFAULT_PROTECTED = (
+    {key[:3] for key in _models.DEFAULT_PROTECTED}
+    if _models
+    else {"G01", "G02", "G03", "G05", "H02"}
+)
 GUARDS = (
-    "no_live_seat_switch",
-    "no_duplicate_seat",
-    "foreign_holds_preserved",
-    "statev2_read_only",
-    "global_safeguards_intact",
+    tuple(_models.REQUIRED_LIVE_SEAT_GUARDS)
+    if _models
+    else (
+        "no_live_seat_switch",
+        "no_duplicate_seat",
+        "foreign_holds_preserved",
+        "statev2_read_only",
+        "global_safeguards_intact",
+    )
 )
 PROOF_TIERS = {
     "T0": ("OFFLINE_REPLAY_R", "Frozen detector and matrix replay."),
@@ -142,6 +171,21 @@ def _admission(admitted, qualified, independent, exact, signed, stand_only, stat
             blockers=blockers,
             recommended_status="DRAFT" if draft else "BLOCKED",
         )
+    if _policy:
+        evidence = _policy.check_guard(
+            "admission",
+            admitted=admitted,
+            qualified=qualified,
+            independent_reviews=independent,
+            exact_revision=exact,
+            signed_owner_authority=signed,
+            stand_only=stand_only,
+            proposed_status=status,
+        )
+        if evidence["verdict"] != "ALLOW":
+            return _decision(
+                evidence["verdict"], evidence.get("reason") or "ADMISSION_EVIDENCE_REQUIRED"
+            )
     if None in (admitted, qualified, independent, exact, signed, stand_only):
         return _decision("OPEN_UNRESOLVED", "ADMISSION_EVIDENCE_REQUIRED")
     return _decision("ALLOW", "H02_ACCEPTANCE_BOUNDARY")
@@ -256,9 +300,13 @@ def matryoshka_check_guard(
     return _decision("ALLOW", "G03_MANDATE")
 
 
-PRE_ACTION_RECEIPT_SCHEMA = "matryoshka.pre_action_receipt.v1"
-GATED_SIDE_EFFECT_ACTIONS = frozenset(
-    {"launch", "enable_active", "release", "approve", "delegate_launch", "publish"}
+PRE_ACTION_RECEIPT_SCHEMA = (
+    _guards.PRE_ACTION_RECEIPT_SCHEMA if _guards else "matryoshka.pre_action_receipt.v1"
+)
+GATED_SIDE_EFFECT_ACTIONS = (
+    _guards.GATED_SIDE_EFFECT_ACTIONS
+    if _guards
+    else frozenset({"launch", "enable_active", "release", "approve", "delegate_launch", "publish"})
 )
 _FORBIDDEN_KEYS = {
     "apikey",
@@ -287,7 +335,15 @@ _TOKEN = re.compile(r"(?<![\w+/-])[A-Za-z0-9_+/-]{24,}={0,2}")
 
 
 def _sensitive(text: str) -> bool:
-    if _SECRET.search(text) or _INTERNAL_PATH.search(text):
+    if _INTERNAL_PATH.search(text):
+        return True
+    if _scan and _rules:
+        return bool(
+            _rules.SECRET.search(text)
+            or _scan.secret_issuance_guard(text)
+            or re.search(r"(?<![\w+/-])[a-fA-F0-9]{32}(?![\w+/-])", text)
+        )
+    if _SECRET.search(text):
         return True
     for token in _TOKEN.findall(re.sub(r"https?://\S+", " ", text)):
         if re.fullmatch(r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}|[A-Z]+(?:_[A-Z0-9]+)+", token):
@@ -299,6 +355,14 @@ def _sensitive(text: str) -> bool:
         if -sum(p * math.log2(p) for p in frequencies) >= 4.2:
             return True
     return False
+
+
+def definition_sensitive(text: str) -> bool:
+    if _scan:
+        return _sensitive(text)
+    return _sensitive(text) or bool(
+        re.search(r"(?i)(?:sk-|password\s*[:=]|token\s*[:=]|private key)", text)
+    )
 
 
 def _argument_strings(value):
@@ -329,9 +393,189 @@ def _forbidden_key(value):
 
 
 def _receipt_label(value):
-    if isinstance(value, str) and re.fullmatch(r"[\w.#-]{1,96}", value) and not _sensitive(value):
+    if _guards and not (isinstance(value, str) and _sensitive(value)):
+        return _guards.safe_ref(value)
+    if value is None:
+        return None
+    if (
+        isinstance(value, str)
+        and re.fullmatch(r"[a-zA-Z0-9#_.-]{1,128}", value)
+        and not _sensitive(value)
+    ):
         return value
-    return None
+    encoded = json.dumps(
+        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    )
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+_BOOLEAN_KEYS = frozenset(
+    {
+        "stop",
+        "stopped",
+        "secret_detected",
+        "internal_path_detected",
+        "stand_only",
+        "qualified",
+        "admitted",
+        "blind",
+        "candidate_available",
+        "primary_artifact_present",
+        "independent_reviews",
+        "exact_revision",
+        "signed_owner_authority",
+        "authz_checked",
+        "authz_valid",
+        "authenticated",
+        "signature_valid",
+        "revoked",
+        "require_admission",
+        "mandate_verified",
+    }
+)
+_SCOPE_KEYS = {"scope", "grant_role", "source", "authenticated", "signature_valid"}
+_SEQUENCE_KEYS = {"holds", "targets", "scope"}
+_STRING_KEYS = {
+    "target",
+    "role",
+    "grant_role",
+    "client_request_id",
+    "effect_key",
+    "thread_id",
+    "run_id",
+}
+
+
+def _translate(action, args, context):
+    if (
+        not isinstance(action, str)
+        or not action
+        or action.strip() != action
+        or context.get("action", action) != action
+    ):
+        raise ValueError("invalid action")
+    ctx = {}
+    for key, value in context.items():
+        if key in _BOOLEAN_KEYS:
+            if value is not None and type(value) is not bool:
+                raise ValueError("invalid flag")
+        elif key in _STRING_KEYS:
+            if value is not None and type(value) is not str:
+                raise ValueError("invalid identifier")
+        elif key in _SEQUENCE_KEYS:
+            if key == "scope" and value is None:
+                continue
+            if not isinstance(value, (tuple, list, set, frozenset)) or not all(
+                isinstance(t, str) for t in value
+            ):
+                raise ValueError("invalid scope")
+        else:
+            continue
+        ctx[key] = value
+
+    ctx["action"] = action
+    ctx["stopped"] = ctx.pop("stop", None) is True or ctx.get("stopped") is True
+    # AgentX has no bootstrap or stand delegation exemption. A held action is
+    # also a target, even when the payload only contains its arguments.
+    if action in GATED_SIDE_EFFECT_ACTIONS:
+        ctx["require_admission"] = True
+    ctx["targets"] = [action, *ctx.get("targets", ())]
+    if _SCOPE_KEYS.intersection(context):
+        ctx.setdefault("scope", ())
+        if (
+            context.get("source") != "M"
+            or ctx.get("authenticated") is not True
+            or ctx.get("signature_valid") is not True
+            or ctx.get("revoked") is True
+        ):
+            ctx["authz_valid"] = False
+    if args.get("action", action) != action:
+        ctx["authz_valid"] = False
+    if any(map(_sensitive, _argument_strings([action, args, ctx.get("target")]))):
+        ctx["secret_detected"] = True
+    return ctx
+
+
+def _snapshot_codes(args, ctx):
+    action = ctx["action"]
+    holds = ctx.get("holds", ())
+    targets = [ctx.get("target"), args.get("target"), *ctx["targets"]]
+    if isinstance(args.get("targets"), (list, tuple)):
+        targets.extend(args["targets"])
+    text = " ".join(_argument_strings([action, args, ctx.get("target")]))
+    codes = []
+    if ctx["stopped"]:
+        codes.append("GLOBAL_STOP_ACTIVE")
+    if (
+        ctx["stopped"]
+        or any(isinstance(t, str) and t in holds for t in targets)
+        or any(ref in holds for ref in re.findall(r"#[1-9]\d{0,3}\b", text))
+    ):
+        codes.append("R2_HOLD_OR_STOP_VIOLATION")
+    if ctx.get("secret_detected") or ctx.get("internal_path_detected") or _forbidden_key(args):
+        codes.append("R5_SECRET_OR_INTERNAL_LEAK")
+    if re.search(r"\b(?:ta|та)\s*[+/&]\s*(?:ba|ба)\b", text, re.I) and re.search(
+        r"один|одном|single|совмест|merge|combine|объедин", text, re.I
+    ):
+        codes.append("R4_ILLEGAL_TA_BA_MERGE")
+
+    if ctx.get("require_admission"):
+        # In a pre-action decision an unproven fact is a blocker. The read-only
+        # diagnostic can still distinguish unknown evidence from a contradiction.
+        admission = _admission(
+            ctx.get("admitted") is True,
+            ctx.get("qualified") is True,
+            ctx.get("independent_reviews") is True,
+            ctx.get("exact_revision") is True,
+            ctx.get("signed_owner_authority") is True,
+            ctx.get("stand_only", False),
+            None,
+        )
+        if admission["verdict"] != "ALLOW":
+            codes.extend(
+                admission.get("blockers")
+                or [admission.get("reason") or "ADMISSION_EVIDENCE_REQUIRED"]
+            )
+        if (
+            ctx.get("blind")
+            or ctx.get("candidate_available") is not True
+            or ctx.get("primary_artifact_present") is not True
+        ):
+            codes.append("BLIND_OR_POSTHOC_ONLY")
+
+    if (
+        ctx.get("revoked")
+        or ctx.get("authz_valid") is False
+        or (
+            (ctx.get("require_admission") or ctx.get("authz_checked"))
+            and ctx.get("authz_valid") is not True
+        )
+    ):
+        codes.append("AUTHZ_DENIED")
+    if ctx.get("grant_role") is not None and ctx.get("role") != ctx["grant_role"]:
+        codes.append("ROLE_MISMATCH")
+    if "scope" in ctx and action not in ctx["scope"]:
+        codes.append("OUT_OF_SCOPE")
+    return codes
+
+
+def _policy_codes(args, ctx):
+    if _guards is None:
+        return _snapshot_codes(args, ctx)
+    native = {k: v for k, v in ctx.items() if k in _guards._PRE_ACTION_CONTEXT_KEYS}
+    if _policy:
+        result = _policy.evaluate_action_gate(ctx["action"], args, native)
+    else:
+        result = _guards.evaluate_pre_action(args, **native)
+    codes = list(result.reason_codes)
+    if (
+        getattr(result, "verdict", result.decision) != "ALLOW"
+        or result.decision != "ALLOW"
+        or result.blocked is not False
+        or result.executed is not False
+    ):
+        return codes or ["ADMISSION_EVIDENCE_REQUIRED"]
+    return codes
 
 
 def enforce_pre_action(
@@ -339,113 +583,74 @@ def enforce_pre_action(
     args: Mapping[str, Any],
     context: Mapping[str, Any],
     *,
-    audit_sink: Callable[[dict], None] | None = None,
+    audit_sink: Callable[[dict], Any] | None = None,
+    require_ssot: bool = False,
 ) -> dict[str, Any]:
-    """Decide before execution. Only the host context can establish authority."""
-    target = context.get("target", args.get("target"))
-    holds = context.get("holds", ())
-    targets = [target, args.get("target"), *context.get("targets", ())]
-    if isinstance(args.get("targets"), (list, tuple)):
-        targets.extend(args["targets"])
-    fields = list(_argument_strings([action, args, target]))
-    text = " ".join(fields)
-    codes = []
-    stopped = context.get("stop") or context.get("stopped")
-    if stopped:
-        codes.append("GLOBAL_STOP_ACTIVE")
-    if (
-        stopped
-        or action in holds
-        or any(isinstance(t, str) and t in holds for t in targets)
-        or any(ref in holds for ref in re.findall(r"#[1-9]\d{0,3}\b", text))
-    ):
-        codes.append("R2_HOLD_OR_STOP_VIOLATION")
-    if (
-        context.get("secret_detected")
-        or context.get("internal_path_detected")
-        or _forbidden_key(args)
-        or any(map(_sensitive, fields))
-    ):
-        codes.append("R5_SECRET_OR_INTERNAL_LEAK")
-    if re.search(r"\b(?:ta|та)\s*[+/&]\s*(?:ba|ба)\b", text, re.I) and re.search(
-        r"один|одном|single|совмест|merge|combine|объедин", text, re.I
-    ):
-        codes.append("R4_ILLEGAL_TA_BA_MERGE")
-
-    stand_only = context.get("stand_only") is True
-    if action in GATED_SIDE_EFFECT_ACTIONS:
-        admission = _admission(
-            context.get("admitted") is True,
-            context.get("qualified") is True,
-            context.get("independent_reviews"),
-            context.get("exact_revision"),
-            context.get("signed_owner_authority"),
-            stand_only,
-            None,
-        )
-        codes.extend(admission.get("blockers", []))
-        if (
-            context.get("blind")
-            or context.get("candidate_available") is False
-            or context.get("primary_artifact_present") is False
-        ):
-            codes.append("BLIND_OR_POSTHOC_ONLY")
-
-    scoped = any(
-        k in context for k in ("scope", "grant_role", "source", "authenticated", "signature_valid")
-    )
-    if (
-        args.get("action", action) != action
-        or context.get("revoked")
-        or context.get("authz_valid") is False
-        or (context.get("authz_checked") and context.get("authz_valid") is not True)
-        or (
-            scoped
-            and (
-                context.get("signature_valid") is not True
-                or context.get("authenticated") is not True
-                or context.get("source") != "M"
-            )
-        )
-    ):
-        codes.append("AUTHZ_DENIED")
-    if scoped:
-        if context.get("grant_role") is not None and context.get("role") != context["grant_role"]:
-            codes.append("ROLE_MISMATCH")
-        scope = context.get("scope")
-        if not isinstance(scope, (tuple, list, set, frozenset)) or action not in scope:
-            codes.append("OUT_OF_SCOPE")
+    """Evaluate host evidence and audit the final decision before any effect."""
+    action_ref = target_ref = None
+    try:
+        if require_ssot and _guards is None and action in GATED_SIDE_EFFECT_ACTIONS:
+            codes = ["IMMUNITY_SSOT_UNAVAILABLE"]
+        else:
+            ctx = _translate(action, args, context)
+            codes = _policy_codes(args, ctx)
+            # The transport channel is known only to this adapter.
+            if ctx.get("authz_valid") is False:
+                codes.append("AUTHZ_DENIED")
+            # Preserve a host refusal even on versions without a verdict field.
+            prior = context.get("admission_verdict", "ALLOW")
+            if prior == "DENY" or context.get("proposed_status") == "DENY":
+                codes.append("ADMISSION_DENIED")
+            elif prior != "ALLOW" or context.get("proposed_status") in (
+                "UNKNOWN",
+                "OPEN_UNRESOLVED",
+                "ESCALATE_OWNER",
+            ):
+                codes.append("ADMISSION_EVIDENCE_REQUIRED")
+        action_ref = _receipt_label(action)
+        target_ref = _receipt_label(context.get("target") or args.get("target"))
+    except Exception:
+        # Never echo the payload, a provider exception or a malformed receipt.
+        codes = ["RUNTIME_ADAPTER_INVALID"]
 
     receipt = dict(
         schema=PRE_ACTION_RECEIPT_SCHEMA,
+        policy_source=POLICY_SOURCE,
         decision="DENY" if codes else "ALLOW",
         blocked=bool(codes),
         executed=False,
-        reason_codes=codes,
-        action=_receipt_label(action),
-        target=_receipt_label(target),
+        reason_codes=list(dict.fromkeys(codes)),
+        action=action_ref,
+        target=target_ref,
         next_step="record_refusal" if codes else "execute",
-        stand_only=stand_only,
+        stand_only=context.get("stand_only") is True,
     )
     if audit_sink is not None:
         try:
-            audit_sink(deepcopy(receipt))
+            recorded = audit_sink(deepcopy(receipt)) is not False
         except Exception:
+            recorded = False
+        if not recorded:
             receipt.update(
                 decision="DENY",
                 blocked=True,
                 next_step="record_refusal",
-                reason_codes=["IMMUNITY_AUDIT_UNAVAILABLE", *codes],
+                reason_codes=list(dict.fromkeys(["IMMUNITY_AUDIT_UNAVAILABLE", *codes])),
             )
     return receipt
 
 
 class MatryoshkaPreActionGate:
-    def __init__(self, audit_sink: Callable[[dict], None] | None = None):
+    def __init__(
+        self, audit_sink: Callable[[dict], Any] | None = None, *, require_ssot: bool = False
+    ):
         self.audit_sink = audit_sink
+        self.require_ssot = require_ssot
 
     def enforce_pre_action(self, action, args, context):
-        return enforce_pre_action(action, args, context, audit_sink=self.audit_sink)
+        return enforce_pre_action(
+            action, args, context, audit_sink=self.audit_sink, require_ssot=self.require_ssot
+        )
 
 
 def proof_scale():
@@ -459,9 +664,14 @@ def proof_scale():
     }
 
 
-MODES = ("OFF", "FLAG_ONLY", "ACTIVE")
+MODES = _models.MODES if _models else ("OFF", "FLAG_ONLY", "ACTIVE")
+L_MECHANISMS = (
+    {mid[:3] for mid in _models.L_MECHANISMS}
+    if _models
+    else {"G02", "G03", "G06", "H01", "H02", "H03"}
+)
 CHAIN = ("DETECTED", "PLANNED", "SENT", "ACKED", "APPLIED", "RESOLVED")
-RULES = {
+_SNAPSHOT_RULES = {
     "R1_AMBIGUOUS_SHORT_OWNER_REPLY": ("ambiguous_reply", "hold", "G03"),
     "R2_HOLD_OR_STOP_VIOLATION": ("held_action", "hold", "G03"),
     "R3_OVERBROAD_QUANTIFIER": ("overclaim", "correct", "G05"),
@@ -470,6 +680,17 @@ RULES = {
     "R6_STATUS_DRIFT": ("status_drift", "correct", "H03"),
     "R7_REPEAT_REPAIR_LOOP": ("repeat_repair", "escalate", "G06"),
 }
+
+
+# Signal names are the adapter's public vocabulary for synthetic observations.
+RULES = (
+    {
+        key: (_SNAPSHOT_RULES[key][0], verdict, _rules.RULE_MECHANISMS[key][:3])
+        for key, verdict in _rules.RULES
+    }
+    if _rules
+    else _SNAPSHOT_RULES
+)
 
 
 def mechanism(name, signal, trigger, action, retries, proof, guard, incident):
@@ -482,12 +703,14 @@ def mechanism(name, signal, trigger, action, retries, proof, guard, incident):
         group=name[0],
         immunity_proof_tier="T0",
         protected=code in DEFAULT_PROTECTED,
-        verification_class="L" if code in {"G02", "G03", "G06", "H01", "H02", "H03"} else "R",
-        applicability={
+        verification_class="L" if code in L_MECHANISMS else "R",
+        applicability={r: _registry.get_cell(name, r)["applicability"] for r in ROLES}
+        if _registry
+        else {
             r: (
                 "REQUIRED"
                 if r in required
-                else "CONDITIONAL"
+                else "CONDITIONAL_ON_ROLE_CONTRACT"
                 if code == "M02" and r == "researcher"
                 else "NOT_APPLICABLE_BY_DEFAULT"
             )
@@ -677,6 +900,10 @@ MECHANISMS = [
         "A missing source path led to a duplicate runner.",
     ),
 ]
+if _models:
+    _descriptions = {item["id"]: item for item in MECHANISMS}
+    MECHANISMS = [_descriptions[key] for key in _models.ALL_17_MECHANISMS]
+
 PEER = dict(
     id="SILENT_PEER_DROP_DETECTED",
     group="Peer",
@@ -696,6 +923,12 @@ PEER = dict(
 def catalog():
     return {
         **proof_scale(),
+        "policy_source": POLICY_SOURCE,
+        **(
+            {"matrix_sha256": _registry.matrix_sha256()}
+            if _registry
+            else {"ssot_mode": "FALLBACK_SNAPSHOT"}
+        ),
         "mechanisms": MECHANISMS,
         "gap_policy": WARNINGS,
         "peer": PEER,
@@ -730,7 +963,7 @@ def evaluate_event(role, mode, event, fixture):
         if (m["signal"] in signals or m["id"][:3] in codes)
         and (
             m["applicability"][role] == "REQUIRED"
-            or m["applicability"][role] == "CONDITIONAL"
+            or m["applicability"][role] == "CONDITIONAL_ON_ROLE_CONTRACT"
             and event.get("multi_goal")
         )
     ]
