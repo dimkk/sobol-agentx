@@ -6,7 +6,7 @@
 
 In LLM-first software, the traditional `Human <-> Product` interaction loop shifts to `Human <-> Inference <-> Product`. A user states an intent, an inference layer discovers and invokes product tools, and the user must independently verify whether the requested outcome was actually achieved. Across diverse software domains, syntactically successful tool calls routinely fail to deliver verifiable human value: queries silently omit records with unknown eligibility, telemetry probes return stale or missing data that downstream prompts misread as free capacity, diagnostic checks are mistaken for independent admission evidence, and voice workflows interrupt performers when host platform boundaries are left unstated.
 
-This paper introduces **AgentX v2**, a product-neutral, stdlib-first six-part contract (`Value`, `Scenarios`, `Capabilities`, `Constraints`, `Verification`, and `Feedback`), progressive discovery projections, fail-closed evidence semantics, and **AgentX Explorer**—a zero-edit visual contract inspector inspired by Swagger UI and Storybook. AgentX operates at the individual product boundary rather than as an organizational developer portal, carries zero mandatory dependency on Sobol, Matryoshka, or Shadow Pacer, and works across heterogeneous languages and transports (Python, Go, HTTP, MCP, and GraphQL). We present the architecture, compare AgentX against MCP, OpenAPI, GraphQL, RFC 9457, and Spotify Backstage's 2026 AI portal extensions, and report empirical observations strictly separated across `DETERMINISTIC_SANDBOX` microbenchmarks, live native integrations (`Shadow Pacer` and `Nightingale Karaoke`), and planned architectures (`Matryoshka`). Scripted S0 results measure protocol overhead only; live paired inference trials remain `NOT_RUN` and formal human acceptance remains `NOT_EVALUATED`.
+This paper introduces **AgentX v2**, a product-neutral, stdlib-first six-part contract (`Value`, `Scenarios`, `Capabilities`, `Constraints`, `Verification`, and `Feedback`), progressive discovery projections, fail-closed evidence semantics, and **AgentX Explorer**—a zero-edit visual contract inspector inspired by Swagger UI and Storybook. AgentX operates at the individual product boundary rather than as an organizational developer portal, carries zero mandatory dependency on Sobol, Matryoshka, or Shadow Pacer, and works across heterogeneous languages and transports (Python, Go, HTTP, MCP, and GraphQL). We present the architecture, trace its historical design provenance across empirical agent-interface research and open standards, provide a post-design contemporary boundary comparison with Spotify Backstage's 2026 AI portal extensions, and report empirical observations strictly separated across `DETERMINISTIC_SANDBOX` microbenchmarks, live native integrations (`Shadow Pacer` and `Nightingale Karaoke`), and planned architectures (`Matryoshka`). Scripted S0 results measure protocol overhead only; live paired inference trials remain `NOT_RUN` and formal human acceptance remains `NOT_EVALUATED`.
 
 ---
 
@@ -29,39 +29,63 @@ Wire-level schemas (JSON Schema, OpenAPI, GraphQL SDL, or flat MCP `tools/list`)
 
 ---
 
-## 2. Related Work & Boundary Comparison
+## 2. Related Work & Design Provenance
 
-AgentX builds on established protocol and UX standards while occupying a distinct architectural layer.
+AgentX builds on established protocol standards, empirical agent-interface research, and classic software-engineering and usability methods. It is an engineering synthesis rather than a new scientific discipline. To keep design provenance honest, we strictly separate three categories below: (1) historical foundations adopted or adapted during initial design, (2) what AgentX synthesizes itself, and (3) contemporary post-design comparisons that did not influence AgentX's initial design.
 
-### 2.1 Model Context Protocol (MCP)
+### 2.1 Historical Design Foundations (Adopted & Adapted During Initial Design)
 
-The [Model Context Protocol (MCP)](https://modelcontextprotocol.io/specification/2025-06-18/server/tools) standardizes tool discovery (`tools/list`), invocation (`tools/call`), annotations, resources, prompts, structured content, and Streamable HTTP / stdio transports (see MCP `2025-06-18`, as well as newer protocol capabilities such as `server/discover` and `elicitation/create` tracked in [DESIGN.md](DESIGN.md)). AgentX does not replace MCP. Every AgentX product remains callable through flat MCP `tools/list` and `tools/call`; AgentX layers a caller-aware six-part contract (`agentx_discover`, `agentx_scenario_detail`, `agentx_report_feedback`, and `agentx://scenarios`) on top of MCP so models and humans share the same explicit value, scenario, constraint, and verification boundaries.
+- **Agent-computer interfaces and tool design.** Prior work showed that the interface exposed to a language model changes outcomes independently of model weights (SWE-agent [1], Gorilla [2], API-Bank [3]) and that structured environmental feedback supports iterative recovery (Reflexion [4]). Industry field reports further highlighted flat typed arguments over nested JSON payloads [5], aggressive retries on ambiguous errors [6], cost-per-outcome surprises when cheaper-per-token models burn more tokens [7], token growth from verbose tool payloads [8], and trajectory-level prefix dominance and truncation harm (*Where the Tokens Go* [9]).
+- **MCP, tool smells, and progressive disclosure.** Empirical MCP studies documented retrieval as a dominant bottleneck across large tool catalogs (MCP-Bench [10], LiveMCPBench [11]), widespread description smells where naive text expansion adds steps and regressions (*MCP Tool Descriptions Are Smelly!* [12]), non-linear effects of tool granularity (MCP-GRANITE [13]), action-boundary failures and "lucky successes" (*Action Boundary Blindness* [14]), and mixed caching trade-offs for progressive skill loading (*Progressive Disclosure of Agent Skills* [15], *Skill Blocks* [16]). In line with machine-readable signifiers [17] and reuse-first design, AgentX builds directly on native Model Context Protocol (MCP) primitives [18, 19, 20], Agent Skills (`SKILL.md` and Skills over MCP) [21, 22], JSON Schema Draft 2020-12 [23], OpenAPI 3.1.1 and Arazzo [24, 25], GraphQL introspection and Apollo MCP Server [26, 27], RFC 9457 Problem Details [28], and RFC 6901 / 6902 pointers and patches [29, 30].
+- **Verification, safety bounds, and negative decisions.** Multi-agent failure taxonomies warned against trusting weak task verification or LLM judges alone (MAST [31]). Evidence on delegation-induced livelocks motivated finite external step, retry, and wall-time budgets (*Livelock in the Agent Harness* [32]). Research on structured error recovery (Findings of ACL 2026 [33], PRFC at Findings of EMNLP 2026 [34]) informed actionable error hints and retry bounds while reminding us that static envelopes remain an unvalidated hypothesis without model training. Work on selective clarification (*Clarify When Necessary* [35]) served as secondary boundary context against arbitrary question quotas. Research on learned model routing (RouteLLM [36]) grounded an explicit **negative design decision**: excluding any embedded model router from the contract library.
+- **Value, scenarios, usability, and interactive inspection.** Value-based software engineering (VBSE [37]), Jobs to Be Done (JTBD [38]), scenario-based architecture analysis (ATAM [39]), classic usability heuristics and signifiers (Norman [40], Nielsen [41, 42]), and Goals-Signals-Metrics measurement (HEART [43]) informed how AgentX frames product value, scenarios, and observable outcomes. Interactive inspection in AgentX Explorer borrows its browser workflow from Swagger UI [44] and named example selection from Storybook [45]. Evaluation harnesses such as Inspect AI [46] and Promptfoo [47], checklist standards such as AgentReady [48], and project instruction files such as AGENTS.md [49] remain complementary tools rather than components rebuilt by AgentX.
 
-### 2.2 OpenAPI 3.1.1, Arazzo, and GraphQL
+#### Source-to-Decision Traceability
 
-[OpenAPI 3.1.1](https://spec.openapis.org/oas/v3.1.1.html), Arazzo workflow descriptions, and the [GraphQL specification](https://spec.graphql.org/October2021/) provide rigorous wire-level typing, introspection, and operation schemas. However, they are intentionally agnostic to caller-specific human value statements, explicit `not_for` scope exclusions, caller-resolved `supported` / `gated` / `unsupported` scenario states, and fail-closed evidence semantics (`NOT_RUN` vs. `PASSED` vs. `FAILED`). AgentX complements GraphQL and HTTP APIs by binding typed operations to named scenarios and verifiable outcomes.
+| Source | Concrete Idea | AgentX Decision | Implementation / Limitations |
+|---|---|---|---|
+| SWE-agent [1] | Interface design shifts agent success independently of weights | Treat the LLM-facing contract as a first-class engineering layer | `AgentXApp` contract and schemas; coding-scaffold results do not prove lift on arbitrary products |
+| Gorilla [2], API-Bank [3] | Grounded live schemas reduce API hallucinations; planning remains hard | Serve caller-specific schemas and separate discovery from execution grading | `agentx_discover`, `agentx_scenario_detail`, paired benchmarks; committed S0 has no live LLM scores |
+| Reflexion [4], ACL/EMNLP 2026 [33, 34] | Actionable feedback helps repair; recovery plateaus on repeated errors | Emit bounded `code`, `field_path`, `recovery_hint`, `next_step`, `retryable` | `src/sobol_agentx/errors.py`; paper gains used RL training, so static-envelope lift remains a hypothesis |
+| MAST [31] | Specification drift and weak verification drive failures | Forbid LLM-as-a-Judge as sole grader; enforce deterministic checks | `ProductVerification` defaults to `NOT_RUN`; observational taxonomy, not a universal law |
+| Livelock study [32] | External schema-valid loops can stall completion | Enforce finite external `max_steps`, `max_retries`, `wall_time_s` | `BudgetGuard` / `aborted_budget` in `lifecycle.py`; stops loops but cannot guarantee success |
+| MCP Tool Smells [12], Progressive Disclosure [15], Skill Blocks [16] | Verbose prose hurts; disclosure trades tokens against latency and caching | Separate short value summary, compact index, and lazy scenario detail | 2,048-byte index target in `capabilities.py`; Explorer still loads all details eagerly |
+| MCP-GRANITE [13], Action Boundary Blindness [14] | Granularity is non-linear; boundary gaps hide lucky successes | Ban `scenarios / tools` KPI; declare `covered`/`unsupported`/`gated` + counterexamples | `scenarios.py` and five orthogonal benchmark dimensions; narrow benchmark domains |
+| Where the Tokens Go [9] | Fixed prefixes dominate input tokens; blind truncation harms accuracy | Track full discovery bytes/tokens; mark truncation explicitly | `truncated`/`total` in `errors.py` and byte/token proxies; live cache study not yet run |
+| Microsoft AX cases [5, 7], WorkOS [6], Anthropic [8] | Nested JSON hurts; cheaper tokens can cost more; agents retry hard | Require flat typed args, optimize cost per accepted outcome, bound retries | `schemas/*.schema.json`, `STANDARDS.md`, `paired_e2e_benchmark.py`; small vendor samples |
+| RouteLLM [36] | Routing is a learned, preference-data-dependent trade-off | Negative decision: exclude any embedded model router from `sobol-agentx` | Zero routing code in `src/sobol_agentx/`; gateway routing stays out of scope |
+| Clarify When Necessary [35] | Optimal clarification depends on ambiguity and user speed-vs-accuracy preference | Reject arbitrary question quotas and total bans; clarify only missing material decisions | `schemas/elicitation-request.schema.json` (1–8 questions, `secrets_requested: false`); QA/NLI domain, not MCP tool calls |
+| MCP [18–20], Agent Skills [21, 22], GraphQL [26, 27] | Native discovery, annotations, progressive skills, and typed introspection | Reuse native primitives first; add optional bounded read-only GraphQL adapter | `src/sobol_agentx/mcp/`, `src/sobol_agentx_graphql/`; optional `graphql-core` extra required |
+| OpenAPI 3.1.1 / Arazzo [24, 25], JSON Schema [23], RFC 9457 / 6901 / 6902 [28–30] | Declarative HTTP/workflow specs, closed schemas, problem details, pointers, patches | Reuse OpenAPI/Arazzo without custom workflow engine; align errors and 6 closed Draft 2020-12 schemas | `schemas/*.schema.json`, `canon.py`, `errors.py`; stdlib validator covers bundled vocabulary only |
+| VBSE [37], JTBD [38], ATAM [39], Norman & Nielsen [40–42], HEART [43] | Value-first outcomes, scenario trade-offs, signifiers, goal-to-metric links | Structure the six-part contract around human value and observable criteria | `product.py` (`ProductValue`), `telemetry-event.schema.json`; adapted by analogy, not proven law |
+| Swagger UI [44], Storybook [45] | Interactive schema inspection and named state examples | Build AgentX Explorer over disposable session-scoped MCP factories | `playground/`, `docs/site/`; local inspector only, no production proxy or auth delegation |
 
-### 2.3 RFC 9457 Problem Details
+### 2.2 Original AgentX Synthesis
 
-[RFC 9457](https://www.rfc-editor.org/rfc/rfc9457.html) defines a portable JSON structure (`type`, `title`, `status`, `detail`, `instance`) for HTTP API errors. AgentX extends this pattern into deterministic, non-echoing `ErrorEnvelope` responses carrying machine-readable `code`, `field_path`, `retryable`, `recovery_hints`, and `next_step` fields sorted deterministically by `(field_path, code)` without echoing secrets or raw untrusted payloads.
+No single prior source reviewed during design combined all of the following into one minimal, standard-library-first contract (this combination is AgentX's own engineering synthesis and still requires live empirical validation):
 
-### 2.4 Swagger UI and Storybook
+1. **Six-part product contract:** Unifying `Value`, `Scenarios`, `Capabilities`, `Constraints`, `Verification`, and `Feedback` (`contract_version: 2`) while separating a short technical summary from human value and re-enforcing authorization on every call.
+2. **End-to-end traceability from human need to verified outcome:** Explicitly enforcing the invariant that a successful tool call does not equal delivered human value.
+3. **Cold-start Value Discoverability under a profile-first rule:** Evaluating discoverability against honest baselines with no new schema or runtime by default unless a concrete residual gap is demonstrated.
+4. **Five orthogonal expressiveness dimensions:** Measuring scenario coverage, interface width, trajectory depth, parameter complexity, and outcome reliability while explicitly rejecting raw `scenarios / tools` ratios as an anti-gaming KPI.
+5. **Fail-closed verification honesty:** Keeping `NOT_RUN` as `NOT_EVALUATED` with null outcome metrics, preventing sandbox replays, protocol checks, or feedback receipts from promoting product verification status, and recording unsupported reasoning-effort requests honestly.
+6. **Zero-edit AgentX Explorer over disposable session-scoped MCP factories:** Inspecting permission and risk metadata over the same MCP surface used by models without coupling to local application internals.
 
-[Swagger UI](https://swagger.io/tools/swagger-ui/) pioneered live, schema-driven HTTP contract exploration; [Storybook](https://storybook.js.org/docs/writing-stories) pioneered named, interactive component stories and edge-case states. **AgentX Explorer** adapts both patterns to AI-native products: it reads any product's live or sandbox AgentX contract over MCP or loopback HTTP, renders all six contract sections with zero product-specific frontend code, executes read-only examples and counterexamples, and exposes execution traces alongside flat-vs-AgentX comparisons.
+### 2.3 Contemporary Comparisons & Subsequent Observations (Post-Design — Explicitly Not Historical Precursors)
 
-### 2.5 Spotify Backstage (2022–2026 Evolution)
+**Spotify Backstage (2022–2026)** was *not* part of AgentX's initial research corpus or design provenance. It is included here strictly as a post-design contemporary boundary comparison (verified against live Backstage documentation on `2026-12-19`) and as an independent source of useful architectural ideas—including concepts relevant to future observation-driven compositional layers—without attributing retrospective influence on AgentX's initial design.
 
-Between its 2022 CNCF incubation baseline (Software Catalog, Scaffolder Templates, TechDocs, and plugins) and its 2026 releases (verified against live Backstage documentation on `2026-12-19`), [Spotify Backstage](https://github.com/backstage/backstage) expanded its developer portal to serve AI coding assistants directly:
+Between its 2022 CNCF incubation baseline (Software Catalog, Scaffolder Templates, TechDocs, and plugins) and its 2026 releases [C1, C2, C5], [Spotify Backstage](https://github.com/backstage/backstage) expanded its developer portal to serve AI coding assistants directly:
 
-- **`AiResource` catalog entity kind** (`@backstage/plugin-catalog-backend-module-ai-model`, `backstage.io/v1alpha1`): Models reusable `skill` and governance `rule` artifacts alongside services with `owner`, `lifecycle`, `system`, `disciplines`, and `dependsOn`. Skills add `categories` and `agents` (such as coding agents), while rules require `category` and `rationale`, with content referenced via `backstage.io/source-location` ([AI in the Catalog](https://backstage.io/docs/ai/ai-in-the-catalog/)).
-- **`API` entity subtype `type: mcp-server`:** Registers MCP servers in the Software Catalog with transport `remotes` (`streamable-http` or `stdio`) rather than OpenAPI or GraphQL definition bodies.
-- **MCP Actions Backend & Actions Registry:** Exposes Backstage portal actions as MCP tools over Streamable HTTP authenticated via OAuth Client ID Metadata Documents (CIMD), including `get-catalog-model-description` so agents can inspect an organization's catalog topology ([Backstage AI Overview](https://backstage.io/docs/ai/)).
-- **Agent discovery on documentation sites:** Publishes `/llms.txt`, `/llms-full.txt`, `.md` URL suffixes for docs pages, and a hidden HTML directive pointing agents to `/llms.txt`.
-- **CLI skill resolution (`@backstage/cli-module-ai`):** Resolves and installs `SKILL.md` directories matched by `system`, `owner`, or group ancestry (`ai resolve`, `ai skills sync --dry-run`), accompanied by Backstage's own documented security caveat that catalog ownership and group membership are *declared rather than verified*, creating silent-install risk when catalog registration is unguarded.
+- **`AiResource` catalog entity kind** (`@backstage/plugin-catalog-backend-module-ai-model`, `backstage.io/v1alpha1`): Models reusable `skill` and governance `rule` artifacts alongside services with `owner`, `lifecycle`, `system`, `disciplines`, and `dependsOn`. Skills add `categories` and `agents` (such as coding agents), while rules require `category` and `rationale`, with content referenced via `backstage.io/source-location` [C4].
+- **`API` entity subtype `type: mcp-server`:** Registers MCP servers in the Software Catalog with transport `remotes` (`streamable-http` or `stdio`) rather than OpenAPI or GraphQL definition bodies [C4].
+- **MCP Actions Backend & Actions Registry:** Exposes Backstage portal actions as MCP tools over Streamable HTTP authenticated via OAuth Client ID Metadata Documents (CIMD), including `get-catalog-model-description` so agents can inspect an organization's catalog topology [C3].
+- **Agent discovery on documentation sites:** Publishes `/llms.txt`, `/llms-full.txt`, `.md` URL suffixes for docs pages, and a hidden HTML directive pointing agents to `/llms.txt` [C3].
+- **CLI skill resolution (`@backstage/cli-module-ai`):** Resolves and installs `SKILL.md` directories matched by `system`, `owner`, or group ancestry (`ai resolve`, `ai skills sync --dry-run`), accompanied by Backstage's own documented security caveat that catalog ownership and group membership are *declared rather than verified*, creating silent-install risk when catalog registration is unguarded [C4].
 
-### 2.6 Architectural Boundary Comparison
+#### Architectural Boundary Comparison
 
-| Dimension | Spotify Backstage | MCP | OpenAPI / GraphQL | AgentX |
+| Dimension | Spotify Backstage (Post-Design Comparison) | MCP | OpenAPI / GraphQL | AgentX |
 |---|---|---|---|---|
 | **Primary unit** | Organization portal & Software Catalog | Tool / resource / prompt server | Wire-level endpoint or type graph | Individual product contract & outcome loop |
 | **Audience** | Platform & engineering orgs + coding agents | MCP clients & LLM runtimes | API developers & SDK generators | End users, product teams, and inference models |
@@ -71,7 +95,7 @@ Between its 2022 CNCF incubation baseline (Software Catalog, Scaffolder Template
 | **Evidence & verification** | Catalog health & TechDocs | Tool return payload | HTTP status / typed response | Explicit acceptance criteria, `NOT_RUN` / `PASSED` / `FAILED`, local receipts |
 | **Ideal adoption boundary** | Multi-team internal developer platform | Any tool-calling model integration | Any typed service API | Any LLM-first product needing verifiable human value |
 
-**Boundary takeaway:** Backstage and AgentX are complementary, not competing. Backstage organizes *an entire engineering organization*—its services, teams, templates, docs, coding-agent skills, and portal actions. AgentX defines *a product-level contract and verification loop* for a single product (whether a Go proxy, a Python voice gateway, or a GraphQL service). AgentX intentionally remains lightweight and uncoupled from organizational developer portals.
+**Boundary takeaway:** Backstage and AgentX are complementary, not competing, and evolved independently. Backstage organizes *an entire engineering organization*—its services, teams, templates, docs, coding-agent skills, and portal actions. AgentX defines *a product-level contract and verification loop* for a single product (whether a Go proxy, a Python voice gateway, or a GraphQL service). AgentX remains intentionally uncoupled from organizational developer portals while noting Backstage's `AiResource` model and ownership-verification caveat as valuable independent post-design context for future observation-driven compositional layers.
 
 ---
 
@@ -210,7 +234,7 @@ To prevent maturity conflation, every product exercising AgentX is tracked expli
 4. **No live inference or human acceptance data in repo:** Live paired trials remain `NOT_RUN` and formal human acceptance remains `NOT_EVALUATED`; no claim of live model superiority is made here.
 5. **External host platform limits:** As observed in Nightingale Karaoke, behavioral contract guidance (`company_mode`, `performing_silent`) cannot enforce hardware wake-word suppression when the host voice client exposes no programmatic control API.
 6. **Loopback trust boundary:** AgentX Explorer is designed for local, disposable, or operator-controlled loopback inspection, not multi-tenant internet exposure.
-7. **Architectural Backstage comparison:** Section 2.5 compares documented architectural boundaries verified on `2026-12-19` rather than running head-to-head empirical benchmarks.
+7. **Post-design Backstage comparison:** Section 2.3 compares documented architectural boundaries verified on `2026-12-19` as a post-design contemporary observation rather than running head-to-head empirical benchmarks or attributing historical design influence.
 
 ---
 
@@ -233,14 +257,64 @@ Downstream governance frameworks (such as Matryoshka's deferred *Matryoshka Gems
 
 ## 9. References
 
-1. Model Context Protocol (MCP) Tools Specification (`2025-06-18`): [https://modelcontextprotocol.io/specification/2025-06-18/server/tools](https://modelcontextprotocol.io/specification/2025-06-18/server/tools)
-2. OpenAPI Specification `3.1.1`: [https://spec.openapis.org/oas/v3.1.1.html](https://spec.openapis.org/oas/v3.1.1.html)
-3. GraphQL Specification (`October 2021`): [https://spec.graphql.org/October2021/](https://spec.graphql.org/October2021/)
-4. RFC 9457 — Problem Details for HTTP APIs: [https://www.rfc-editor.org/rfc/rfc9457.html](https://www.rfc-editor.org/rfc/rfc9457.html)
-5. Swagger UI: [https://swagger.io/tools/swagger-ui/](https://swagger.io/tools/swagger-ui/)
-6. Storybook Stories: [https://storybook.js.org/docs/writing-stories](https://storybook.js.org/docs/writing-stories)
-7. Backstage Repository & README (verified `2026-12-19`): [https://github.com/backstage/backstage](https://github.com/backstage/backstage)
-8. Backstage Overview — What is Backstage? (verified `2026-12-19`): [https://backstage.io/docs/next/overview/what-is-backstage/](https://backstage.io/docs/next/overview/what-is-backstage/)
-9. Backstage AI Overview (verified `2026-12-19`): [https://backstage.io/docs/ai/](https://backstage.io/docs/ai/)
-10. Backstage AI in the Catalog (verified `2026-12-19`): [https://backstage.io/docs/ai/ai-in-the-catalog/](https://backstage.io/docs/ai/ai-in-the-catalog/)
-11. Backstage Blog — BackstageCon & KubeCon NA 2026 Highlights (verified `2026-12-19`): [https://backstage.io/blog/2026/12/01/backstagecon-kubecon-na-26-salt-lake-city/](https://backstage.io/blog/2026/12/01/backstagecon-kubecon-na-26-salt-lake-city/)
+### 9.1 Historical Design References (Used During Initial Design)
+
+1. Yang, J., Jimenez, C. E., Wettig, A., Lieret, K., Yao, S., Narasimhan, K., & Press, O. (2024). *SWE-agent: Agent-Computer Interfaces Enable Automated Software Engineering*. NeurIPS 2024. <https://arxiv.org/abs/2405.15793>
+2. Patil, S. G., Zhang, T., Wang, X., & Gonzalez, J. E. (2024). *Gorilla: Large Language Model Connected with Massive APIs*. NeurIPS 2024. <https://doi.org/10.52202/079017-4020>
+3. Li, M., et al. (2023). *API-Bank: A Comprehensive Benchmark for Tool-Augmented LLMs*. EMNLP 2023. <https://aclanthology.org/2023.emnlp-main.187/>
+4. Shinn, N., Cassano, F., Gopinath, A., Narasimhan, K., & Yao, S. (2023). *Reflexion: language agents with verbal reinforcement learning*. NeurIPS 2023. <https://doi.org/10.52202/075280-0377>
+5. Microsoft Developer Blog (2026). *Don't rewrite your CLI for agents*. <https://developer.microsoft.com/blog/dont-rewrite-your-cli-for-agents/>
+6. Paktiti, M. / WorkOS (2026). *Agent experience: How to design products that agents can actually use*. <https://workos.com/blog/agent-experience-oujuh>
+7. Mastykarz, W. / Microsoft Developer Blog (2026). *Not all model upgrades are upgrades*. <https://developer.microsoft.com/blog/not-all-model-upgrades-are-upgrades/>
+8. Anthropic (2025). *Writing effective tools for agents — with agents*; *Code execution with MCP*. <https://www.anthropic.com/research/writing-tools-for-agents> and <https://www.anthropic.com/research/code-execution-with-mcp>
+9. Tran, T. (2026). *Where the Tokens Go: A Measured Anatomy of LLM Agent Trajectory Costs*. REALM 2026 Workshop (ACL Anthology). <https://aclanthology.org/2026.realm-1.24/>
+10. Wang, Z., et al. (2025). *MCP-Bench: Benchmarking Tool-Using LLM Agents with Complex Real-World Tasks via MCP Servers*. arXiv preprint. <https://arxiv.org/abs/2508.20453>
+11. Mo, G., et al. (2025). *LiveMCPBench: Can Agents Navigate an Ocean of MCP Tools?* arXiv preprint. <https://arxiv.org/abs/2508.01780>
+12. Hasan, M. M., Li, H., Rajbahadur, G. K., Adams, B., & Hassan, A. E. (2026). *Model Context Protocol (MCP) Tool Descriptions Are Smelly!* arXiv preprint. <https://arxiv.org/abs/2602.14878>
+13. Paschalides, D., Symeonides, M., Pallis, G., & Dikaiakos, M. D. (2026). *MCP-GRANITE Benchmark: GRANularity Interface TEsting for MCP-Based LLM Agents*. MASCOTS 2026 (author copy on arXiv). <https://arxiv.org/abs/2609.24161>
+14. Wang, Z., Yu, B., Xu, J., & Li, Z. (2026). *Action Boundary Blindness: When LLM Agents Cannot Tell Where One Action Ends and Another Begins*. ACL 2026. <https://aclanthology.org/2026.acl-long.1711/>
+15. Zhang, G., et al. (2026). *Report: Progressive Disclosure of Agent Skills*. arXiv preprint. <https://arxiv.org/abs/2609.35692>
+16. Nakasuji, H. (2026). *Skill Blocks: How Should an Agent Load Its Skill?* arXiv preprint. <https://arxiv.org/abs/2608.14943>
+17. Vachtsevanou, D., Ciortea, A., Mayer, S., & Lemée, J. (2023). *Signifiers as a First-class Abstraction in Hypermedia Multi-Agent Systems*. AAMAS 2023. <https://arxiv.org/abs/2302.06970>
+18. Model Context Protocol (2025). *Specification: Server Tools* and *Lifecycle*. <https://modelcontextprotocol.io/specification/2025-06-18/server/tools> and <https://modelcontextprotocol.io/specification/2025-06-18/basic/lifecycle>
+19. Model Context Protocol Blog (2025). *Server Instructions: Giving LLMs a user manual for your server*. <https://blog.modelcontextprotocol.io/posts/2025-11-03-using-server-instructions/>
+20. Model Context Protocol (2024–2026). *Specification repository* and announcement. <https://github.com/modelcontextprotocol/modelcontextprotocol> and <https://www.anthropic.com/news/model-context-protocol>
+21. Agent Skills (2026). *Open specification (`SKILL.md`)*. <https://github.com/agentskills/agentskills>
+22. Model Context Protocol Skills Working Group (2026). *Skills over MCP extension overview*. <https://modelcontextprotocol.io/extensions/skills/overview>
+23. JSON Schema (2020–2026). *Draft 2020-12*. <https://json-schema.org/draft/2020-12>
+24. OpenAPI Initiative (2024). *OpenAPI Specification 3.1.1*. <https://spec.openapis.org/oas/v3.1.1.html>
+25. OpenAPI Initiative (2026). *Arazzo Specification*. <https://github.com/OAI/Arazzo-Specification>
+26. GraphQL Foundation (2021). *GraphQL Specification (October 2021)*. <https://spec.graphql.org/October2021/>
+27. Apollo GraphQL (2026). *Apollo MCP Server*. <https://github.com/apollographql/apollo-mcp-server>
+28. Nottingham, M., Wilde, E., & Dalal, S. (2023). *RFC 9457: Problem Details for HTTP APIs*. IETF. <https://www.rfc-editor.org/rfc/rfc9457.html>
+29. Bryan, P., Zyp, K., & Nottingham, M. (2013). *RFC 6901: JavaScript Object Notation (JSON) Pointer*. IETF. <https://www.rfc-editor.org/rfc/rfc6901.html>
+30. Bryan, P., & Nottingham, M. (2013). *RFC 6902: JavaScript Object Notation (JSON) Patch*. IETF. <https://www.rfc-editor.org/rfc/rfc6902.html>
+31. Cemri, M., et al. (2025). *Why Do Multi-Agent LLM Systems Fail?* arXiv preprint. <https://arxiv.org/abs/2503.13657>
+32. Hasan, M., Khan, A., Rashid, H., Billa, M. M., et al. (2026). *Livelock in the Agent Harness: Delegation-Induced Liveness Failure in LLM Systems*. arXiv preprint. <https://arxiv.org/abs/2612.09306>
+33. Su, J., et al. (2026). *Failure makes the agent stronger: Enhancing Accuracy through Structured Reflection for Reliable Tool Interactions*. Findings of ACL 2026. <https://aclanthology.org/2026.findings-acl.618/>
+34. Yu, B., Shen, T., & Chen, L. (2026). *PRFC: Learning Progressive Recovery from Function Calling Errors for Tool-Using LLMs*. Findings of EMNLP 2026. <https://aclanthology.org/2026.findings-emnlp.1762/>
+35. Zhang, M. J. Q., & Choi, E. (2025). *Clarify When Necessary: Resolving Ambiguity Through Interaction with LMs*. Findings of NAACL 2025. <https://aclanthology.org/2025.findings-naacl.306/>
+36. Ong, I., et al. (2025). *RouteLLM: Learning to Route LLMs with Preference Data*. ICLR 2025. <https://arxiv.org/abs/2406.18665>
+37. Boehm, B. W. (2003). *Value-based software engineering*. ACM SIGSOFT Software Engineering Notes, 28(2). <https://doi.org/10.1145/638750.638776>
+38. Christensen, C. M., Hall, T., Dillon, K., & Duncan, D. S. (2016). *Know Your Customers' "Jobs to Be Done"*. Harvard Business Review. <https://hbr.org/2016/09/know-your-customers-jobs-to-be-done>
+39. Kazman, R., Klein, M., Barbacci, M., Longstaff, T., Lipson, H., & Carriere, J. (1998). *The Architecture Tradeoff Analysis Method (ATAM)*. CMU/SEI-98-TR-008. <https://www.sei.cmu.edu/documents/1186/1998_005_001_16646.pdf>
+40. Norman, D. (2008). *Signifiers, not affordances*. JND.org / ACM Interactions 15(6). <https://jnd.org/signifiers-not-affordances/>
+41. Nielsen, J. (1994). *10 Usability Heuristics for User Interface Design*. Nielsen Norman Group. <https://www.nngroup.com/articles/ten-usability-heuristics/>
+42. Nielsen, J. (2006). *Progressive Disclosure*. Nielsen Norman Group. <https://www.nngroup.com/articles/progressive-disclosure/>
+43. Rodden, K., Hutchinson, H., & Fu, X. (2010). *Measuring the User Experience on a Large Scale: User-Centered Metrics for Web Applications* (HEART). CHI 2010. <https://doi.org/10.1145/1753326.1753687>
+44. Swagger UI. *Interactive API documentation*. <https://swagger.io/tools/swagger-ui/>
+45. Storybook. *Writing stories*. <https://storybook.js.org/docs/writing-stories>
+46. UK AI Security Institute. *Inspect AI*. <https://github.com/UKGovernmentBEIS/inspect_ai>
+47. Promptfoo. *LLM evaluation and red-teaming framework*. <https://github.com/promptfoo/promptfoo>
+48. AgentReady. *Open specification for agent-ready products*. <https://github.com/agentready-org/standard>
+49. AGENTS.md. *Open instruction format for coding agents*. <https://github.com/agentsmd/agents.md>
+
+*Note on terminology:* For background on the term "Agent Experience (AX)" (distinct from academic experience-learning papers), see Biilmann (2025), *Introducing AX: Why Agent Experience Matters*, <https://biilmann.blog/articles/introducing-ax/>.
+
+### 9.2 Contemporary / Post-Design Comparison References (Not Historical Design Precursors)
+
+- **[C1]** Backstage Repository & README (verified `2026-12-19`): <https://github.com/backstage/backstage>
+- **[C2]** Backstage Overview — What is Backstage? (verified `2026-12-19`): <https://backstage.io/docs/next/overview/what-is-backstage/>
+- **[C3]** Backstage AI Overview (verified `2026-12-19`): <https://backstage.io/docs/ai/>
+- **[C4]** Backstage AI in the Catalog (verified `2026-12-19`): <https://backstage.io/docs/ai/ai-in-the-catalog/>
+- **[C5]** Backstage Blog — BackstageCon & KubeCon NA 2026 Highlights (verified `2026-12-19`): <https://backstage.io/blog/2026/12/01/backstagecon-kubecon-na-26-salt-lake-city/>
