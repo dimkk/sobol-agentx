@@ -12,7 +12,12 @@ from playground.discovery import ROOT as REPO
 from playground.discovery import Probe, discover
 from playground.remote import BackendUnavailable, RemoteAgentXMcpClient
 from playground.runner import run
-from playground.server import serve
+from playground.server import (
+    LiveProductSpec,
+    parse_live_product_arg,
+    parse_live_products_env,
+    serve,
+)
 
 from sobol_agentx.mcp.protocol import TOOL_DISCOVER, TOOL_REPORT_FEEDBACK
 
@@ -254,8 +259,8 @@ def test_product_contract_and_feedback(backend, capsys):
         html = request(server, "/?product=shadowpacer_live")
         assert 'new URLSearchParams(location.search).get("product")' in html
         assert html.index('$("product").value = requested') < html.rindex("await load()")
-        assert "Проверить вживую" in html and "Технические детали" in html
-        assert "Обновить живые данные" in html
+        assert "Run Live Check" in html and "Technical details" in html
+        assert "Refresh Live Data" in html
         assert not backend.calls
         spec = request(server, BASE + "discover")["agentx"]
         assert spec["mode"] == "LIVE_NATIVE_AGENTX"
@@ -416,22 +421,30 @@ def test_catalog_prompt_fields(backend):
         assert spec[key] == catalog[key]
 
 
-def test_owner_labels_and_static_export():
+def test_english_native_explorer_and_static_export():
+    import re
+
     html = (REPO / "playground/static/index.html").read_text(encoding="utf-8")
     exported = (REPO / "docs/site/index.html").read_text(encoding="utf-8")
     assert exported == html.replace('data-replay="no"', 'data-replay="yes"')
-    for phrase in (
+    for path in [*sorted((REPO / "playground").rglob("*")), REPO / "docs/site/index.html"]:
+        if path.is_file():
+            text = path.read_text(encoding="utf-8")
+            assert not re.search(r"[\u0400-\u04FF]", text), f"Cyrillic found in {path}"
+    for forbidden in (
         "innerHTML",
-        "Refresh Live Contract",
-        "Скопировать System Prompt",
-        "детерминированный runtime-иммунитет",
-        "защитные инварианты",
-        "честная оговорка",
-        "верификация data plane",
+        "eval(",
+        'id="owner"',
+        'lang="ru"',
+        "body.native",
+        "#intro, body.native #contract",
+        "shadow pacer",
+        "shadowpacer",
     ):
-        assert phrase.casefold() not in html.casefold()
-    assert "Подключить через своего агента (Промпт-вход)" in html
-    assert "Скопировать промпт-вход" in html and "textContent" in html
+        assert forbidden.casefold() not in html.casefold(), forbidden
+    assert "Setup Prompt for Your Agent" in html
+    assert "Standard agent" in html
+    assert "Copy prompt" in html and "textContent" in html
 
 
 def test_prompt_display_and_copy(backend):
@@ -443,6 +456,7 @@ def test_prompt_display_and_copy(backend):
         pytest.skip("Node is needed to exercise clipboard rendering")
     html = (REPO / "playground/static/index.html").read_text(encoding="utf-8")
     backend.contract["feedback"]["enabled"] = False
+    backend.contract["display_name"] = "Example Live Service"
     spec = discover(RemoteAgentXMcpClient(backend.url))
     script = """
     const assert = require("node:assert/strict");
@@ -450,23 +464,33 @@ def test_prompt_display_and_copy(backend):
     const navigator = {clipboard: {writeText: async text => {copied = text}}};
     const window = {getSelection: () => ({selectAllChildren: el => {selected = el}})};
     const elements = new Map();
+    const insertedBefore = [];
+    function Option(text, value) { return {tag: "option", text, value}; }
     const document = {
       documentElement: {dataset: {}},
       getElementById(id) {
-        if (!elements.has(id)) elements.set(id, this.createElement("div"));
+        if (!elements.has(id)) {
+          const el = this.createElement("div");
+          el.id = id;
+          elements.set(id, el);
+        }
         return elements.get(id);
       },
       createElement(tag) {
-        return {
-          tag, children: [],
+        const el = {
+          tag, children: [], options: [], value: "",
           setAttribute(k,v) {this[k] = String(v)},
           append(...items) {this.children.push(...items)},
           replaceChildren(...items) {this.children = items},
+          before(...items) {insertedBefore.push([this.id, ...items])},
+          remove() {},
+          add(opt) {this.options.push(opt); if (!this.value) this.value = opt.value},
         };
+        return el;
       },
     };
     function all(el, tag) {
-      if (!el.children) return [];
+      if (!el || !el.children) return [];
       return [el, ...el.children.flatMap(child => all(child, tag))].filter(e => e.tag === tag);
     }
     """
@@ -474,23 +498,26 @@ def test_prompt_display_and_copy(backend):
     script += """
     async function test(contract) {
       $("product").selectedOptions = [{dataset: {mode: contract.mode}}];
-      specs = {agentx: contract};
-      drawOwner();
-      assert.equal($("mode").textContent, "Живые данные");
+      specs = {agentx: contract, baseline: {tools: [], scenarios: []}};
+      draw();
+      assert.equal($("contract").hidden, false);
+      assert.equal($("mode").textContent, "Live");
       assert.ok($("mode").title.includes(contract.mode));
-      assert.equal($("route").textContent, "Журнал отзывов сейчас не подключён.");
+      assert.equal($("route").textContent, "Feedback is unavailable for this product.");
       assert.ok($("report").hidden);
-      assert.match(gateReason({reason: "ledger_not_configured"}), /Журнал/);
-      assert.match(gateReason({reason: "routes_not_configured"}), /маршруты/);
-      const owner = $("owner");
-      const badge = all(owner, "span").find(el => el.title?.includes("GATED_WRITE_SCOPE"));
-      assert.equal(badge.textContent, "Нужно право на запись");
-      assert.ok(all(owner, "p").some(el => el.textContent?.includes("токен с правом записи")));
-      const panel = owner.children.find(el => el.id === "agentProfile");
+      assert.match(gateReason({data_mode: "GATED_WRITE_SCOPE"}), /Write access/);
+      assert.match(gateReason({reason: "ledger_not_configured"}), /ledger/i);
+      assert.match(gateReason({reason: "routes_not_configured"}), /routes/i);
+      const badge = all($("stories"), "span").find(el => el.title?.includes("GATED_WRITE_SCOPE"));
+      assert.equal(badge.textContent, "Write Access Required");
+      const entry = insertedBefore.find(([target, el]) => target === "feedback" && el.id === "agentProfile");
+      assert.ok(entry);
+      const panel = entry[1];
+      assert.ok(all(panel, "p").some(el => el.textContent?.includes("Example Live Service")));
       const [ordinary, guarded, copy] = all(panel, "button");
-      assert.equal(ordinary.textContent, "Обычный агент (без Matryoshka)");
-      assert.equal(guarded.textContent, "С Matryoshka");
-      assert.equal(copy.textContent, "Скопировать промпт-вход");
+      assert.equal(ordinary.textContent, "Standard agent");
+      assert.equal(guarded.textContent, "With Matryoshka");
+      assert.equal(copy.textContent, "Copy prompt");
       const [preview, profile] = all(panel, "details");
       const [shown] = all(preview, "pre");
       assert.equal(all(profile, "pre")[0].textContent, contract.standalone_agent_profile.system_prompt);
@@ -512,7 +539,8 @@ def test_prompt_display_and_copy(backend):
       assert.ok(preview.open);
       assert.equal(selected.textContent, b);
       const entries = {entry_without_matryoshka: a, entry_with_matryoshka: b};
-      const aliases = agentProfile({entry_prompts: entries});
+      const aliases = agentProfile({display_name: "Second Live Product", entry_prompts: entries});
+      assert.ok(all(aliases, "p").some(el => el.textContent?.includes("Second Live Product")));
       assert.equal(all(aliases, "pre")[0].textContent, a);
       all(aliases, "button")[1].onclick();
       assert.equal(all(aliases, "pre")[0].textContent, b);
@@ -532,3 +560,152 @@ def test_prompt_display_and_copy(backend):
         encoding="utf-8",
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
+
+
+def test_multi_live_product_registry_and_env(backend, monkeypatch):
+    second_env = "MATRYOSHKA_CONTROL_TOKEN"
+    second_secret = secrets.token_hex()
+    monkeypatch.setenv(second_env, second_secret)
+
+    class SecondHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            path = self.path.removeprefix(ROOT)
+            payload = (
+                json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if self.command == "POST"
+                else None
+            )
+            self.server.calls.append((self.command, path, payload))
+            if self.headers.get("Authorization") != "Bearer " + second_secret:
+                self.send_error(401)
+                return
+            if path == "contract?detail=full":
+                body = {
+                    "contract_version": 2,
+                    "display_name": "Matryoshka (Live)",
+                    "provenance": "LIVE",
+                    "value": {
+                        "audience": "Operator",
+                        "outcome": "Pre-action guard checks",
+                        "why": "Stop unsafe actions",
+                        "not_for": "Replacing tests",
+                    },
+                    "capabilities": [{"name": "check_guard", "read_only": True}],
+                    "constraints": {"limitations": ["Read-only check"]},
+                    "verification": {"question": "Blocked?", "acceptance_criteria": ["Verify"]},
+                    "feedback": {
+                        "enabled": True,
+                        "tool_name": TOOL_REPORT_FEEDBACK,
+                        "auto_report_on_run": False,
+                    },
+                    "scenarios": [
+                        {
+                            "id": "MK-01",
+                            "technical_details": {
+                                "examples": [{"tool_name": "check_guard", "arguments": {}}]
+                            },
+                        }
+                    ],
+                }
+            elif path == "scenarios":
+                body = {
+                    "scenarios": [
+                        {
+                            "id": "MK-01",
+                            "number": "01",
+                            "status": "supported",
+                            "question": "Does the guard block an unauthorized write?",
+                            "callable_tools": ["check_guard"],
+                        }
+                    ]
+                }
+            else:
+                assert path == "mcp"
+                if payload["method"] == "tools/list":
+                    result = {"tools": [{"name": "check_guard", "inputSchema": {"type": "object"}}]}
+                else:
+                    result = {
+                        "structuredContent": {
+                            "ok": True,
+                            "provenance": "LIVE",
+                            "data": {"blocked": True},
+                        },
+                        "isError": False,
+                    }
+                body = {"jsonrpc": "2.0", "id": payload["id"], "result": result}
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+
+        do_POST = do_GET
+
+    with running(ThreadingHTTPServer(("127.0.0.1", 0), SecondHandler)) as second:
+        second.calls = []
+        second_url = f"http://127.0.0.1:{second.server_port}"
+
+        parsed_arg = parse_live_product_arg(
+            f"matryoshka_live={second_url},token_env={second_env},name=Matryoshka Live"
+        )
+        assert parsed_arg == LiveProductSpec(
+            id="matryoshka_live",
+            url=second_url,
+            token_env=second_env,
+            display_name="Matryoshka Live",
+        )
+        env_json = json.dumps(
+            [
+                {
+                    "id": "shadowpacer_live",
+                    "url": backend.url,
+                    "token_env": TOKEN_ENV,
+                    "name": "Shadow Pacer Live",
+                },
+                {
+                    "id": "matryoshka_live",
+                    "url": second_url,
+                    "token_env": second_env,
+                    "name": "Matryoshka Live",
+                },
+            ]
+        )
+        specs = parse_live_products_env(env_json)
+        assert [s.id for s in specs] == ["shadowpacer_live", "matryoshka_live"]
+
+        semi_specs = parse_live_products_env(
+            f"shadowpacer_live={backend.url};matryoshka_live={second_url},token_env={second_env}"
+        )
+        assert [s.id for s in semi_specs] == ["shadowpacer_live", "matryoshka_live"]
+
+        with running(serve(port=0, live_products=specs)) as server:
+            listed = {p["id"]: p for p in request(server, "/api/products")}
+            assert listed["shadowpacer_live"]["mode"] == "LIVE_NATIVE_AGENTX"
+            assert listed["matryoshka_live"]["mode"] == "LIVE_NATIVE_AGENTX"
+            assert listed["matryoshka_live"]["name"] == "Matryoshka Live"
+            sp_spec = request(server, "/api/products/shadowpacer_live/discover")["agentx"]
+            mk_spec = request(server, "/api/products/matryoshka_live/discover")["agentx"]
+            assert sp_spec["mode"] == "LIVE_NATIVE_AGENTX"
+            assert mk_spec["mode"] == "LIVE_NATIVE_AGENTX"
+            assert mk_spec["scenarios"][0]["id"] == "MK-01"
+            mk_report = request(
+                server, "/api/products/matryoshka_live/run", {"scenario": "MK-01"}
+            )
+            assert mk_report["passed"] and mk_report["receipt"] is None
+            assert not any(path == "feedback" for _, path, _ in second.calls)
+
+    for bad in (
+        "",
+        "bad_url=http://example.invalid:80",
+        "123bad=http://127.0.0.1:8080",
+        "ok=http://127.0.0.1:8080,unknown=1",
+    ):
+        with pytest.raises(ValueError):
+            serve(port=0, live_products=[bad])
+    with pytest.raises(ValueError):
+        serve(
+            port=0,
+            shadowpacer_url=backend.url,
+            live_products=[f"shadowpacer_live={backend.url}"],
+        )

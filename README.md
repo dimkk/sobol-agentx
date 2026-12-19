@@ -34,15 +34,19 @@ Open [the Playground](http://127.0.0.1:18445), select **Demo Editorial Assistant
 
 The current version is 0.1.0. For a local core-only install use `python -m pip install .`. The registry equivalent `pip install sobol-agentx` assumes publication. Explorer and examples run from this checkout.
 
-### Optional live Shadow Pacer connection
+### Optional live loopback product connections
 
-The default `shadowpacer` product uses the reproducible `DETERMINISTIC_SANDBOX` fixture. To add the native service, set `SHADOWPACER_CONTROL_TOKEN` in the server environment to a read credential for a trusted local instance. Start Explorer with its loopback origin and explicit port, for example
+The default products run as reproducible `DETERMINISTIC_SANDBOX` fixtures. To connect one or more live local AgentX services, pass repeatable `--live-product` flags with a numeric loopback origin, explicit port, and token environment variable name:
 
 ```sh
-python -m playground.server --port 18445 --shadowpacer-url http://127.0.0.1:18431
+python -m playground.server --port 18445 \
+  --live-product "shadowpacer_live=http://127.0.0.1:18431,token_env=SHADOWPACER_CONTROL_TOKEN,name=Shadow Pacer (Live)" \
+  --live-product "matryoshka_live=http://127.0.0.1:18432,token_env=MATRYOSHKA_CONTROL_TOKEN,name=Matryoshka (Live)"
 ```
 
-Open [Shadow Pacer in Explorer](http://127.0.0.1:18445/?product=shadowpacer_live). You can also set `AGENTX_EXPLORER_SHADOWPACER_URL` instead of the flag. The live view reads the service's contract, scenarios and optional agent prompt. Checks invoke read-only examples and send a check report when feedback is enabled. Both check reports and manual feedback go to the service. Refresh reloads the contract without changing service state. If the service is unreachable, the view reports `DEGRADED_UNKNOWN`.
+You can also configure live products via `AGENTX_EXPLORER_LIVE_PRODUCTS` (either a JSON array of `{id, url, token_env, name}` objects or a `;`-separated list in the same format as `--live-product`). For backward compatibility, `--shadowpacer-url` and `AGENTX_EXPLORER_SHADOWPACER_URL` remain supported and register `shadowpacer_live` using `SHADOWPACER_CONTROL_TOKEN`.
+
+Open a product directly via `?product=<id>` (for example, `http://127.0.0.1:18445/?product=shadowpacer_live`). Live products render inside the standard Explorer contract view (`1. Value` through `6. Feedback` plus the optional **Setup Prompt for Your Agent** card). Checks invoke read-only examples only; refresh reloads the contract without changing service state. If a live service is unreachable, Explorer reports `Unavailable` / `DEGRADED_UNKNOWN` and never substitutes a sandbox fixture.
 
 ## What did discovery cost?
 

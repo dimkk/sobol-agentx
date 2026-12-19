@@ -197,6 +197,7 @@ def run(target, scenario, view="agentx", example=0, counter=False, arguments=Non
     elif (
         spec["feedback"]
         and spec["feedback"]["enabled"]
+        and spec["feedback"].get("auto_report_on_run", True) is not False
         and (
             not native
             or (story["status"] == "supported" and result.get("code") != "BACKEND_UNAVAILABLE")
