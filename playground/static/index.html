@@ -194,6 +194,9 @@
       margin: 12px 0;
       overflow-wrap: anywhere;
     }
+    label[hidden] {
+      display: none;
+    }
     textarea,
     input,
     select {
@@ -912,6 +915,64 @@
       }
       return String(item);
     }
+    function uniqueChecks(checks) {
+      const seen = new Set();
+      const out = [];
+      for (const check of checks || []) {
+        const key = JSON.stringify([
+          check.criterion ?? check.label,
+          check.passed ?? check.result,
+        ]);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(check);
+      }
+      return out;
+    }
+    function summaryFacts(data, obsLabels) {
+      const facts = [];
+      function flatten(o, depth = 0) {
+        if (depth > 20) return;
+        if (!o || typeof o !== "object") return;
+        for (const [k, v] of Object.entries(o)) {
+          if (k === "recovery_hints" || k === "recovery") continue;
+          const label = obsLabels[k] || k;
+          if (Array.isArray(v)) {
+            if (!v.length) facts.push(label + " · 0");
+            else if (v.length <= 7 && v.every((x) => typeof x === "string"))
+              facts.push(label + " · " + v.join(" → "));
+            else
+              facts.push(
+                label +
+                  " · " +
+                  v.length +
+                  " · " +
+                  v.slice(0, 3).map(previewItem).join(", ") +
+                  (v.length > 3 ? " …" : ""),
+              );
+          } else if (v && typeof v === "object") {
+            if (depth === 0 && k === "counts")
+              facts.push(
+                label +
+                  " · " +
+                  Object.entries(v)
+                    .map(
+                      ([ck, cv]) =>
+                        ck +
+                        "=" +
+                        (cv && typeof cv === "object"
+                          ? JSON.stringify(cv)
+                          : String(cv)),
+                    )
+                    .join(", "),
+              );
+            else flatten(v, depth + 1);
+          } else facts.push(label + " · " + String(v));
+        }
+      }
+      flatten(data);
+      return facts;
+    }
     function gateReason(s) {
       if (s.data_mode === "GATED_WRITE_SCOPE")
         return "Write access is required to change settings or record decisions.";
@@ -1589,50 +1650,10 @@
       }
       const source = r.result.provenance || r.result.data?.provenance;
       if (source) head.append(setBadge(node("span"), source));
-      const obsLabels = spec.observation_labels || {};
-      const facts = [];
-      function flatten(o, depth = 0) {
-        if (depth > 20) return;
-        if (!o || typeof o !== "object") return;
-        for (const [k, v] of Object.entries(o)) {
-          const label = obsLabels[k] || k;
-          if (Array.isArray(v)) {
-            if (!v.length) facts.push(label + " · 0");
-            else if (v.length <= 7 && v.every((x) => typeof x === "string"))
-              facts.push(label + " · " + v.join(" → "));
-            else
-              facts.push(
-                label +
-                  " · " +
-                  v.length +
-                  " · " +
-                  v.slice(0, 3).map(previewItem).join(", ") +
-                  (v.length > 3 ? " …" : ""),
-              );
-          } else if (v && typeof v === "object") {
-            if (depth === 0 && k === "counts")
-              facts.push(
-                label +
-                  " · " +
-                  Object.entries(v)
-                    .map(
-                      ([ck, cv]) =>
-                        ck +
-                        "=" +
-                        (cv && typeof cv === "object"
-                          ? JSON.stringify(cv)
-                          : String(cv)),
-                    )
-                    .join(", "),
-              );
-            else flatten(v, depth + 1);
-          } else facts.push(label + " · " + String(v));
-        }
-      }
-      flatten(data);
+      const facts = summaryFacts(data, spec.observation_labels || {});
       const list = node("ul");
-      for (const check of r.checks)
-        list.append(node("li", (check.passed ? "✓ " : "× ") + check.criterion));
+      for (const check of uniqueChecks(r.checks))
+        list.append(node("li", ((check.passed ?? check.result) ? "✓ " : "× ") + (check.criterion ?? check.label)));
       const items = [head];
       const summary =
         r.result.human_summary ||

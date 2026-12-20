@@ -8,7 +8,6 @@ import shutil
 import subprocess
 import threading
 from http.client import HTTPConnection
-from pathlib import Path
 
 import pytest
 from playground.discovery import ROOT
@@ -205,6 +204,22 @@ def test_explorer_js_helpers_unique_strings_and_denial_status() -> None:
       previewTitle: previewItem({title: "t", id: "i", status: "s"}),
       previewId: previewItem({id: "i", status: "s"}),
       previewStatus: previewItem({status: "s"}),
+      facts: summaryFacts(
+        {
+          status: "ok",
+          recovery_hints: ["retry"],
+          recovery: { hint: "again" },
+          counts: { n: 1 },
+          items: ["a", "b"],
+        },
+        {},
+      ),
+      checks: uniqueChecks([
+        { criterion: "healthy=true", passed: true },
+        { criterion: "healthy=true", passed: true },
+        { criterion: "healthy=true", passed: false },
+        { criterion: "other = 1", passed: false },
+      ]),
     }));
     """
     )
@@ -228,4 +243,46 @@ def test_explorer_js_helpers_unique_strings_and_denial_status() -> None:
         "previewTitle": "t",
         "previewId": "i",
         "previewStatus": "s",
+        "facts": ["status · ok", "counts · n=1", "items · a → b"],
+        "checks": [
+            {"criterion": "healthy=true", "passed": True},
+            {"criterion": "healthy=true", "passed": False},
+            {"criterion": "other = 1", "passed": False},
+        ],
     }
+
+
+def test_explorer_hidden_attribute_overrides_label_grid_display() -> None:
+    for path in (ROOT / "playground/static/index.html", ROOT / "docs/site/index.html"):
+        html = path.read_text(encoding="utf-8")
+        label_rule = "    label {\n      display: grid;"
+        hidden_rule = (
+            "    label[hidden] {\n      display: none;\n    }"
+        )
+        assert label_rule in html
+        assert hidden_rule in html
+        assert html.index(hidden_rule) > html.index(label_rule)
+        # Cookie mode keeps the token label hidden; explicit-token mode reveals it.
+        assert 'id="apiTokenLabel" hidden' in html
+        assert '$("apiTokenLabel").hidden = false;' in html
+        assert '$("sessionNote").hidden = false;' in html
+        # Hidden feedback-scenario label is toggled by the same hidden attribute.
+        assert 'id="feedbackScenarioLabel" hidden' in html
+        assert '$("feedbackScenarioLabel").hidden = !attached;' in html
+
+
+def test_explorer_recovery_hints_not_duplicated_in_summary() -> None:
+    for path in (ROOT / "playground/static/index.html", ROOT / "docs/site/index.html"):
+        html = path.read_text(encoding="utf-8")
+        assert 'if (k === "recovery_hints" || k === "recovery") continue;' in html
+        assert "const facts = summaryFacts(data, spec.observation_labels || {});" in html
+        # Dedicated deduplicated recovery paragraph and full Raw JSON remain.
+        assert "const hints = uniqueStrings(r.result.recovery_hints);" in html
+        assert 'detail("Raw JSON · result", r.result)' in html
+
+
+def test_explorer_deduplicates_identical_checks_and_preserves_distinct_failures() -> None:
+    for path in (ROOT / "playground/static/index.html", ROOT / "docs/site/index.html"):
+        html = path.read_text(encoding="utf-8")
+        assert "function uniqueChecks(checks)" in html
+        assert "for (const check of uniqueChecks(r.checks))" in html
