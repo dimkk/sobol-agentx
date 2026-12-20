@@ -32,7 +32,7 @@ PARTS = ("value", "scenarios", "capabilities", "constraints", "verification", "f
 
 def test_legacy_app_and_compact_index():
     app = AgentXApp(name="legacy", version="7", summary="Technical subtitle")
-    app.register_capability(Capability("count", "Count", lambda: 1))
+    app.register_capability(Capability("count", "Count", lambda: 1, public_read_only=True))
     catalog = app.catalog()
     assert catalog["version"] == "7"
     assert catalog["value"] is catalog["verification"] is None
@@ -96,7 +96,8 @@ def build_sample():
             ("Sample inspection of shelf seven",),
         ),
         policies={"loan_owner": "Desk"},
-        default_caller={"roles": ["reader"], "permissions": ["read"]},
+        default_caller={"roles": ["reader"], "permissions": ["read", "local:feedback"]},
+        feedback_permission="local:feedback",
         feedback_sink=InMemoryFeedbackSink(),
     )
     app.register_capability(
@@ -169,7 +170,8 @@ def test_new_product_through_mcp_and_unmodified_explorer(tmp_path):
     for key in PARTS:
         assert replay["specs"]["sample_library"]["agentx"][key] == spec[key]
     receipt = replay["runs"]["sample_library/agentx/collect/examples/0"]["receipt"]
-    assert receipt["recorded"] and spec["feedback"]["receipt"].keys() <= receipt.keys()
+    assert receipt is None
+    assert spec["feedback"]["auto_report_on_run"] is False
     html = (tmp_path / "index.html").read_text(encoding="utf-8")
     assert "sample_library" not in html and "innerHTML" not in html
     assert html == (ROOT / "docs/site/index.html").read_text(encoding="utf-8")
@@ -194,11 +196,18 @@ def test_feedback_http_is_local_and_rejects_caller_overrides():
                 req = Request(
                     url,
                     data=json.dumps(payload).encode(),
-                    headers={"Content-Type": "application/json", **(headers or {})},
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-AgentX-Token": server.session_token,
+                        **(headers or {}),
+                    },
                 )
                 with urlopen(req, timeout=5) as response:
                     return json.load(response)
 
+            with pytest.raises(HTTPError) as unauth:
+                send({"X-AgentX-Token": "invalid"})
+            assert unauth.value.code == 401
             assert send()["recorded"]
             assert send(category="invalid")["ok"] is False
             with pytest.raises(HTTPError) as invalid:

@@ -124,7 +124,12 @@ def product_metadata():
     )
 
 
-def build_app(*, protocol_fixture=False, backend: MatryoshkaBackend | None = None):
+def build_app(
+    *,
+    protocol_fixture=False,
+    backend: MatryoshkaBackend | None = None,
+    auth_context_provider=None,
+):
     stand = Stand()
     app = AgentXApp(
         name="matryoshka",
@@ -140,8 +145,9 @@ def build_app(*, protocol_fixture=False, backend: MatryoshkaBackend | None = Non
             )
             + (() if protocol_fixture else proof_criteria()),
         ),
-        auth_policy=AuthPolicy(role_permissions={"operator": {"stand:write"}}),
+        auth_policy=AuthPolicy(role_permissions={"operator": {"stand:write", "local:feedback"}}),
         default_caller={"subject": "sandbox", "roles": ["operator"]},
+        feedback_permission="local:feedback",
         feedback_sink=InMemoryFeedbackSink(),
     )
 
@@ -204,7 +210,7 @@ def build_app(*, protocol_fixture=False, backend: MatryoshkaBackend | None = Non
     if protocol_fixture:
         boundary(app, "self_approval", "Self approval", "A candidate cannot approve itself.")
     else:
-        register_tools(app, backend)
+        register_tools(app, backend, auth_context_provider=auth_context_provider)
         register_scenarios(app)
     return app
 
@@ -498,9 +504,18 @@ def run_quick_self_exam(initiator, observation):
     }
 
 
-def register_tools(app, backend):
+def register_tools(app, backend, *, auth_context_provider=None):
     def query(name, intent, handler, *, required=None, **fields):
         def invoke(**kwargs):
+            if name == "matryoshka_check_guard":
+                # Never trust model-supplied authentication or signature flags;
+                # bind them strictly from the server-side auth context provider.
+                server_auth = (
+                    auth_context_provider()
+                    if auth_context_provider is not None
+                    else {"authenticated": False, "signature_valid": False}
+                )
+                return handler(**kwargs, server_auth_context=server_auth)
             result = handler(**kwargs)
             if backend is not None and name in {
                 "add_immune_rule",
@@ -515,7 +530,8 @@ def register_tools(app, backend):
             Capability(
                 name,
                 intent,
-                invoke if backend is not None else handler,
+                invoke,
+                public_read_only=True,
                 input_schema={
                     "type": "object",
                     "properties": fields,

@@ -6,7 +6,7 @@ from sobol_agentx import ScenarioStep as Step
 from ..shared import product, story, tool
 
 PRODUCT_ID = "shadowpacer_deficit"
-TASK = "Падает пропускная способность и идут 429 — разберись в причинах дефицита ресурсов и подготовь выполнимый план с доказательствами, не подменяя политику планировщика."
+TASK = "Throughput is falling and requests return 429. Diagnose resource shortages and prepare a feasible evidence-based plan that respects scheduler policy."
 
 
 def inspect_windows():

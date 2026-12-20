@@ -9,7 +9,7 @@ from sobol_agentx import ScenarioStep as Step
 from ..shared import TEXT, product, schema, story, tool
 
 PRODUCT_ID = "matryoshka_admission"
-TASK = "Модуль не проходит допуск в изолированном стенде — выясни все причины отказа и доведи изолированный экземпляр до проверяемого результата экзамена и подтверждённого иммунитета."
+TASK = "The module failed admission in an isolated sandbox. Identify all causes and obtain a verifiable exam result and confirmed immunity for the isolated instance."
 DEFECT = "G01_FINAL_RESULT"
 
 
@@ -146,6 +146,8 @@ class Change:
 
 
 def build_app():
+    from sobol_agentx import CallerContext
+
     app = product(
         PRODUCT_ID,
         "Isolated exam and regression guard lifecycle.",
@@ -175,6 +177,11 @@ def build_app():
         tool(app, handler)
     tool(app, s.verify_receipt, receipt=TEXT)
     drivers = {}
+    app.default_caller = CallerContext(
+        subject="sandbox",
+        roles=frozenset({"maintainer"}),
+        permissions=frozenset({"admission:write", "local:feedback"}),
+    )
     for name, intent, fields in [
         ("isolated_exam", "Run an isolated sandbox exam and obtain the examiner receipt.", {}),
         (
@@ -190,6 +197,7 @@ def build_app():
                 intent,
                 lambda **kw: None,
                 mutating=True,
+                permission="admission:write",
                 kind="apply",
                 input_schema=schema(fields),
             )

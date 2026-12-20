@@ -1,161 +1,59 @@
-# Дизайн и границы (`DESIGN.md`)
+# Design and boundaries
 
-Этот документ задаёт архитектурную рамку `sobol-agentx` (**Sobol AgentX — a UI framework for LLMs / UI-фреймворк для LLM**): три оси оценки, `L0` Value & Scenario, `P0`/Value Discoverability, принципы `P1`–`P5`, механизмы `M1`–`M6` с честной ревизией reuse-first, 4-корзинную классификацию `A/B/C/D`, правило остаточного пробела, явные non-goals и карантин legacy-эвристик. Документ нормативен для `docs/STANDARDS.md`, `docs/OPTIONAL-PACKAGE-SPEC.md`, `docs/INTEGRATION-PATHS.md` и `schemas/*.schema.json`.
+Sobol AgentX is a UI framework for LLMs. It describes what a person can achieve through a CLI, MCP server, HTTP service or library adapter, how to check the outcome and where the product must stop. The standards and schemas can be applied independently of the optional Python package.
 
-## 1. Назначение и границы
+## Three axes of evaluation
 
-`sobol-agentx` — внутренне-первичный набор стандартов и машиночитаемых контрактов для LLM-facing поверхностей (CLI, MCP, HTTP, библиотечные адаптеры). Цель — уменьшить расхождения контрактов между продуктами, сделать доставку ценности по сценарию проверяемой и держать ошибки, покрытие, мутации и измерения предсказуемыми и проверяемыми. Новые маркетинговые названия и ребрендинги не вводятся.
-
-Репозиторий находится в статусе **installable v0.1.0 skeleton** (`sobol-agentx` / `import sobol_agentx`, MIT):
-
-- стандарты, 6 JSON-схем и нормативные документы остаются источником истины;
-- добавлен опциональный Python-пакет `sobol-agentx` v0.1.0 (`src/sobol_agentx/`) с MCP-сервером, GraphQL-адаптером, lifecycle, обратной связью и локальными метриками;
-- нет демонов, прокси, sidecar-процессов, сетевых вызовов и скрытой телеметрии;
-- нет платных экспериментов и модельных прогонов (`S0`: `NOT_RUN` / `NOT_EVALUATED`);
-- существующие продуктовые репозитории не изменяются.
-
-## 2. Три оси оценки
-
-Любое проектное решение проверяется по трём ортогональным осям:
-
-| Ось | Что описывает | Типичные вопросы |
+| Axis | Responsibility | Review question |
 |---|---|---|
-| `product` | Доменный продукт и его контракты | Какие данные и мутации реальны? Где границы покрытия? Кто владеет доменными полями? |
-| `harness_client` | Клиент или обвязка, в которой работает модель | Какие нативные механизмы уже есть: discovery, schema, annotations, elicitation, компакция, песочница, подтверждения? |
-| `model` | Конкретная модель и её настройки | Какой грейд (`LOW`/`MID`/`HIGH`)? Поддерживается ли `reasoning_effort`? Как измеряется `IAR`, `CpAO`, `HIGH-drag`? |
+| `product` | Domain state, permissions, coverage and mutations | What can the product actually prove or change? |
+| `harness_client` | Discovery, lazy search, schema handling, context management, confirmation and sandboxing | Which mechanisms does the client already provide? |
+| `model` | Model grade, settings and supported reasoning effort | How do acceptance rate, cost and strong-model regressions vary? |
 
-Решения не переносятся между осями механически: нативный механизм клиента (ось `harness_client`) не дублируется библиотекой; доменное поле продукта (ось `product`) не растворяется в общем конверте; возможности модели (ось `model`) не зашиваются в контракт схемы.
+Keep domain fields with the product. Reuse client features where available. Record model settings in experiments so a change of model does not silently change the contract.
 
-## 3. Уровни и принципы (`L0`, `P0`, `P1`–`P5`)
+## L0 and P0
 
-Нумерация синхронизирована с v3-ревизией исследования (`agentx-principles`): `L0` — нулевой верхний уровень, `P0` — кандидат-свойство, `P1`–`P5` — средства сценария, а не самоцели.
+**L0, Value & Scenario.** Trace a human need to an outcome and acceptance criteria, then to supported scenarios, capabilities, tool calls and observable evidence. Trace each capability back to the need it serves. Measure cost, latency, errors and human interventions across the entire scenario.
 
-### 3.0. `L0: Value & Scenario`
+**P0, Value Discoverability.** Test whether a cold-start model can identify useful scenarios, preconditions, limits and a verification path. The first-use experiment in [the benchmark protocol](MINIMAL-BENCHMARK.md) tests this hypothesis. Publishing a catalog alone establishes no improvement.
 
-- **Единица ценности:** end-to-end сценарий доставки человеческой ценности связкой `Product + Inference`, а не отдельный tool call или число инструментов.
-- **Трассировка:** `человеческая потребность → ценность/исход и критерии приёмки → сценарии (варианты/условия) → возможности → композиция инструментов и контракты → траектория инференса → наблюдаемый результат + стоимость/время/токены/ошибки/человеческие вмешательства`. Трассировка обязательна в обе стороны: элемент без связи со сценарием — кандидат на удаление или переосмысление.
-- **Правило приоритета:** `P0`/`P1`–`P5`/`M1`–`M6` — средства сценария. Свойство, не выводимое из value-сценария или уже покрытое нативным/OSS механизмом, понижается до `HYPOTHESIS`/`REUSE`/`DEFER`/`NO-GO`.
+## Principles
 
-### 3.1. `P0 / Discoverability` — Value Discoverability (кандидат на фундаментальное свойство)
+| ID | Design rule | Evidence required |
+|---|---|---|
+| P1 | Use typed, machine-readable inputs and expose relevant details progressively. | Compare discovery and execution against the native client. |
+| P2 | Make state, side effects, errors, coverage and provenance explicit. | Verify observable results and deterministic error ordering. Treat the choice of envelope as a hypothesis. |
+| P3 | Optimize cost per accepted outcome (CpAO). | Include retries, verification and human work. Report failures and p50/p95 latency. |
+| P4 | Match safeguards to risk. Isolate credentials and make mutations reversible where possible. | Check revisions, idempotency, recovery and wire evidence. Keep read-only paths simple. |
+| P5 | Bound recovery and ask for missing information only when it changes the decision. | Enforce termination outside the model. Record actual effort and separate unrun checks from failures. |
 
-В cold-start режиме (без обучения продукту и чтения документации) LLM обнаруживает подтверждённые сценарии ценности на языке человеческой пользы, понимает предусловия и требуемые входы, видит границы покрытия (`covered` / `unsupported` / `gated`) и их причины, сопоставляет сценарий с доступными инструментами без жёстко зашитого workflow, знает способ проверки результата и предлагает только поддерживаемое. Статус — `HYPOTHESIS`, измеряется в First-Use Discovery Check (`S0`, `docs/MINIMAL-BENCHMARK.md`). Приоритет — компактный профиль поверх нативных MCP `instructions`/`resources`/`prompts` и `tools/list`; `Value Catalog` — `CONDITIONAL / PROFILE-FIRST`, 0 новых схем по умолчанию.
+## Optional mechanisms
 
-### 3.2. Принципы `P1`–`P5` и их честный статус v3
+| ID | Mechanism | Reuse decision |
+|---|---|---|
+| M1 | Discovery and progressive disclosure | Prefer MCP tools, resources, prompts and native lazy search. Use a compact capability index when the client cannot discover tools efficiently. |
+| M2 | Semantic metadata and typed constraints | Reuse JSON Schema Draft 2020-12, OpenAPI and ToolAnnotations. Add metadata only when a consumer checks it. |
+| M3 | Mutation lifecycle | The product owns validation, planning, application, rollback and verification. Use diagnostics where appropriate. |
+| M4 | Errors and coverage | Profile RFC 9457 Problem Details with stable codes, field paths and explicit limits. Measure the effect of formatting separately. |
+| M5 | Measurement | Reuse evaluation harnesses such as Inspect AI or Promptfoo. Collect local evidence under an explicit budget. |
+| M6 | Elicitation | Prefer native MCP form or URL elicitation. Use a structured fallback on other surfaces and text only when needed. |
 
-| ID | Принцип | Практическое следствие | Честный статус v3 |
-|---|---|---|---|
-| `P1` | **Автономная достижимость результата и операбельность** | Инструменты группируются по задачам; аргументы плоские и типизированные; `enum` вместо свободного текста; запрещены вложенные `--json`-полотна; read-only и mutating операции явно разделены. | `KEEP CORE` (машиночитаемый канал действия) + `REFRAME` (поверхность → ценностный сценарий); остальное `HYPOTHESIS` |
-| `P2` | **Прозрачность состояния, эффектов и действенных ошибок** | Стабильные коды ошибок (`E_*` или доменные `UPPER_SNAKE`), детерминированная сортировка `(field_path, code)`, лимит объёма, явные статусы `covered` / `unsupported` / `gated` / `unknown` / `NOT_RUN`; запрет «тихих нулей» и `false-success`; проверяемые постусловия. | `KEEP` (верифицируемость исхода) + `DEMOTE` (статичный формат конверта ошибки → `HYPOTHESIS`) |
-| `P3` | **Экономическая эффективность и `CpAO`** | Эффективность оптимизируется по полной стоимости принятого исхода (`CpAO`), включая ретраи, верификацию и человеческие вмешательства, а не по цене одного токена; отчёт по `p50`/`p95`, доле провалов и human interventions. | `REFRAME`: от «экономии токенов» к «экономике принятого исхода»; конкретные механизмы — `HYPOTHESIS` |
-| `P4` | **Безопасность, обратимость и проверяемость** | Структурное исключение секретов (только ссылки `credential_ref` / auth-overlay); цикл `validate -> plan -> apply -> rollback -> verify/doctor` для мутирующих сценариев; конечные бюджеты; детерминированные ассерты и wire-level доказательства вместо самоотчёта модели. | `CONDITIONAL` по risk class сценария: keep для мутирующих/недоверенных, scope-down для read-only |
-| `P5` | **Восстановление, завершение и граница уточнений** | Уточнение запрашивается только для отсутствующего материального решения; формальный запрос структурирован; запрещены как жёсткий запрет уточнений, так и квоты вида «4 из 8 вопросов»; конечная терминация и бюджет вне модели; `reasoning_effort` фиксируется честно (`effort_supported` / `effort_actual`); `NOT_RUN -> NOT_EVALUATED`; LLM-as-a-Judge не используется как грейдер. | `KEEP` (терминация/бюджет как необходимое) + `CONDITIONAL` (форма уточнения); квоты — `NO BASIS`; доказательность вынесена в методологический инвариант |
+A value catalog can map outcomes to supported, gated and unsupported scenarios. Start with native instructions and resources. A separate catalog requires evidence that it improves discovery.
 
-## 4. Шесть опциональных механизмов (`M1`–`M6`) и Value Catalog
+## Classification and residual gaps
 
+| Category | Scope | Examples |
+|---|---|---|
+| A | Reuse native or open-source functionality | Transport, authentication, GraphQL introspection, validation, evaluation runners |
+| B | Apply standards without executable dependencies | Naming, schemas, scenario descriptions, boundaries, checklists |
+| C | Adopt optional shared code for a demonstrated gap | Deterministic errors, canonical hashes, lifecycle checks and compact indexes |
+| D | Exclude from the shared layer | Product business logic, credential storage, model routing, proxies and hidden telemetry |
 
-Механизмы упорядочены от контракта к измерению; каждый слой имеет владельца и проверяемый артефакт. Ни один не является обязательным runtime: до `GO` публикуется профиль/стандарты; решение о коде — после объективного гейта.
+Before adding shared code, identify a reproducible failure, document the native baseline, try a standards-only remedy and measure the remaining gap. Compare the smallest implementation against both baselines. Retain it only when the benefit justifies maintenance and integration cost.
 
-| Слой | Название | Артефакт | Честный вердикт v3 (reuse-first) |
-|---|---|---|---|
-| `M1` | Discovery & Progressive Disclosure | Нативный discovery в приоритете (MCP `server/discover`/`tools/list`/`resources`/`prompts`, клиентский lazy search, Agent Skills); `CapabilityIndex` только при остаточном пробеле для сред без lazy search/non-MCP | `REUSE_NATIVE` / `REFRAME` |
-| `M2` | Semantic Metadata & Typed Constraints | JSON Schema Draft 2020-12, плоские аргументы, `additionalProperties: false`, нативные `ToolAnnotations`; `ToolMetadata` — декларативная надстройка сверх стандарта и OpenAPI | `REUSE_OSS` / `PROFILE` + `TRIM` (доп. поля только если потребляются проверкой) |
-| `M3` | Lifecycle | Фазы `validate` / `plan` / `apply` / `rollback` / `verify` / `doctor` и конечный бюджет для мутирующих/высокорисковых сценариев; для read-only не обязателен | `CONDITIONAL` / `PRODUCT-LEVEL` (не универсальный рантайм) |
-| `M4` | Errors & Honesty | `ErrorEnvelope` как компактный профиль поверх семантики RFC 9457 Problem Details; коды, покрытие, provenance, запрет `false-success` | `REUSE_STANDARD` / `PROFILE` / `HYPOTHESIS` |
-| `M5` | Measurement | Offline deterministic suite, `TelemetryEvent`, 3-грейдовый протокол, `NOT_RUN -> NOT_EVALUATED`, `CpAO`/`p50`/`p95`, human interventions; переиспользование готовых eval-harness (Inspect AI / Promptfoo) | `REUSE_OSS` / `REFRAME` (eval-harness, не runtime, не в промпт) |
-| `M6` | Elicitation | Нативный MCP `elicitation/create` (form/URL modes); `elicitation-request.schema.json` — только для поверхностей без нативного elicitation; текст — fallback; без квот | `REUSE_NATIVE` / `DEFER` |
-| — | **Value Catalog** | Компактный профиль поверх нативных MCP `instructions`/`resources`/`prompts` и `tools/list`; отдельная JSON Schema Draft 2020-12 (`additionalProperties: false`) — максимум 1 и только при доказанном в `S0` остаточном пробеле | **`CONDITIONAL / PROFILE-FIRST`**, 0 новых схем по умолчанию |
+## Legacy heuristics and public scope
 
-## 5. 4-корзинная классификация `A/B/C/D`
+Keep historical prompt recipes, token targets, question quotas and model-specific workarounds out of normative requirements until independently tested. A model's own success claim cannot establish acceptance. Record missing runs as `NOT_RUN` and their quality as `NOT_EVALUATED`.
 
-Классификация строится от реальных нужд LLM-facing поверхностей: сначала фиксируется, что уже дают протоколы и клиенты, затем — что закрывается стандартами, затем — что действительно требует общего кода, и, наконец, что явно не нужно.
-
-### Корзина A — уже решено нативно или готовым OSS (не дублировать)
-
-Штатные механизмы протоколов, клиентов и готовые открытые стандарты:
-
-- MCP 2026-07-28: `server/discover` с `instructions`, `resources`, `prompts`, `tools/list`, `inputSchema` / `outputSchema` (Draft 2020-12), `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), `structuredContent`, `isError`, `elicitation/create` (form и URL modes); Skills over MCP (`SKILL.md` через `resources`);
-- клиентский lazy `tool_search` / deferred tools;
-- нативная компакция контекста, песочницы и HITL-подтверждения;
-- готовые catalog/read-only MCP-серверы и GraphQL introspection;
-- штатная доставка системного контекста через профили и параметры запуска клиентов;
-- внешние OSS/стандарты: JSON Schema Draft 2020-12, OpenAPI 3.2 + Arazzo 1.1 (workflow и `successCriteria`), Agent Skills (`SKILL.md`, 3-стадийное прогрессивное раскрытие), AGENTS.md, RFC 9457 Problem Details, Inspect AI / Promptfoo (eval-harness), AgentReady (чек-лист find/read/act).
-
-Правило: **ни один документ и ни одна схема `sobol-agentx` не вводят замену этим механизмам.** `ToolMetadata` дополняет транспортные аннотации семантикой (идемпотентность, класс риска, предусловия, побочные эффекты), а не переопределяет их. `elicitation-request.schema.json` предназначен только для поверхностей, где нативного elicitation нет. Отдельный `Value Catalog` как новая схема по умолчанию не вводится: сначала компактный профиль поверх нативных `instructions`/`resources`/`prompts` и `tools/list` (`CONDITIONAL / PROFILE-FIRST`, 0 новых схем).
-
-### Корзина B — обязательные стандарты и шаблоны (0 исполняемого кода)
-
-Закрывается дисциплиной контрактов, JSON Schema и чек-листами; исполняемый код избыточен:
-
-- ценностно-сценарный профиль (`L0`, `P0`): `value → scenarios → preconditions → boundaries → verification`; для каждого сценария статус `covered` / `unsupported` / `gated` с причиной; запрет обещаний неподтверждённых/выключенных возможностей; актуальность при смене прав/версий/флагов; свободная композиция инструментов (сценарий — точка входа, не жёсткий workflow);
-- Draft 2020-12 схемы с `additionalProperties: false`, плоскими типизированными аргументами, `enum` вместо свободного текста, запретом вложенных `--json`-полотен (`P1`);
-- нейминг и намерения: группировка по задачам, явное разделение read-only и mutating (`P1`, `P2`);
-- fail-closed коды ошибок: стабильные префиксы, детерминированная сортировка, запрет эха входных значений, лимит объёма (`P2`, `P4`);
-- контракт мутаций: `validate -> plan(plan_id) -> apply(expected_revision, idempotency_key) -> verify/doctor` и неразрушающий `rollback` для мутирующих/высокорисковых сценариев (`P4`, `P2`, `M3`);
-- структурное исключение секретов: только ссылки (`credential_ref` / auth-overlay), 0 секретов в схемах, ошибках и манифестах (`P4`);
-- честность покрытия и состояния: `covered` / `unsupported` / `gated` / `unknown` / `NOT_RUN` вместо «тихих нулей» и `false-success` (`P2`, `P0`);
-- верификация и измерение: детерминированные ассерты и wire-level доказательства вместо самоотчёта модели; 5 ортогональных измерений сценарной выразительности, `CpAO`, `p50`/`p95`, доля провалов, человеческие вмешательства (`P2`, `P3`, `M5`).
-
-### Корзина C — опциональный общий исполняемый код
-
-Крошечный опциональный Python-пакет `sobol-agentx` v0.1.0 (`import sobol_agentx`; Python `>= 3.11`, ядро на stdlib, GraphQL подключается через `[graphql]`) для повторяющихся в `>= 2` Python-продуктах чистых структур данных, сериализации, редэкшна, валидации и MCP-поверхности — без демонов, сети и тяжёлых зависимостей. Состав модулей и объективный критерий полезности зафиксированы в `docs/OPTIONAL-PACKAGE-SPEC.md`.
-
-Принципиальная граница: **Корзина C не является обязательной для использования стандартов.** Схемы и стандарты самодостаточны; пакет лишь устраняет дублирование кода там, где это подтверждено измеримым переиспользованием.
-
-### Корзина D — не нужно вообще (явные отказы / Non-Goals)
-
-- обязательный runtime, демон, прокси, sidecar или SaaS-платформа;
-- встроенный model router (дешёвый токен не равен дешёвой задаче; маршрутизация грейдов — доменная задача шлюза, а не библиотеки);
-- LLM-as-a-Judge в качестве грейдера (только детерминированные ассерты);
-- тяжёлые зависимости в ядре (`pydantic`, `fastapi`, `langchain`, `crewai` и аналоги);
-- мультиязычные SDK (TS/Go/Rust/Java), коммерческий маркетинг и onboarding;
-- доменная логика продуктов (роли доставки профилей, квоты/policy packs, игровые/каталожные данные и т.п.);
-- новые схемы/рантайм без доказанного остаточного пробела (включая отдельный `Value Catalog` по умолчанию: `CONDITIONAL / PROFILE-FIRST`);
-- карантинные legacy-эвристики, перечисленные в §7.
-
-### Сводная матрица
-
-| Корзина | Принцип отбора | Что входит | Проверка соблюдения |
-|---|---|---|---|
-| `A` | Есть штатный механизм в MCP/клиенте/профиле или готовый OSS/стандарт | discovery, `instructions`/`resources`/`prompts`, schemas, annotations, elicitation, lazy search, компакция, sandbox, HITL, доставка контекста; JSON Schema, OpenAPI/Arazzo, Agent Skills, AGENTS.md, RFC 9457, Inspect AI/Promptfoo, AgentReady | Правило остаточного пробела (§6); отсутствие дублирующих полей и команд |
-| `B` | Закрывается контрактом и дисциплиной | ценностно-сценарный профиль (`L0`/`P0`, `covered`/`unsupported`/`gated`), схемы, нейминг, коды ошибок, lifecycle, секреты, покрытие, бюджеты, 5 измерений и `CpAO`/`p50`/`p95`, верификация | `docs/STANDARDS.md`; 6/6 схем проходят `check_schema` |
-| `C` | Повторяется в `>= 2` Python-продуктах и не закрывается стандартом | `errors`, `capabilities`, `lifecycle`, `telemetry`, `schema`, `canon` | Объективный гейт в `docs/OPTIONAL-PACKAGE-SPEC.md` |
-| `D` | Дублирует чужие слои, ломает простоту или не имеет доказательной базы | демоны, router, LLM-судьи, тяжёлые зависимости, SDK, доменная логика, новые схемы без остаточного пробела, legacy-эвристики | Явные non-goals; отсутствие в репозитории |
-
-## 6. Правило остаточного пробела (Residual Gap Rule)
-
-Новый слой, поле или команда допускаются, только если одновременно выполнены все условия:
-
-1. **Нет нативного или OSS-покрытия:** штатный механизм протокола, клиента или профиля и готовый открытый стандарт/проект под совместимой лицензией отсутствуют либо не покрывают класс поверхностей (не только одну реализацию).
-2. **Есть fail-open риск:** без нового элемента контракт становится неоднозначным, небезопасным или ложно-успешным (например, ошибка не имеет стабильного кода или покрытие не выражается явно).
-3. **Польза измерима:** эффект можно проверить детерминированным ассертом или метрикой из `docs/MINIMAL-BENCHMARK.md` без ухудшения `HIGH-drag`.
-4. **Нет дублирования:** элемент не повторяет `tools/list`, `ToolAnnotations`, `instructions`/`resources`/`prompts`, нативный `elicitation/create`, клиентский lazy search и готовые OSS-средства (MCP, JSON Schema, OpenAPI/Arazzo, Agent Skills, AGENTS.md, RFC 9457, Inspect AI/Promptfoo).
-
-Если хотя бы одно условие не выполнено, элемент отклоняется как относящийся к Корзине A (дублирование) или D (не нужно).
-
-## 7. Карантин legacy-эвристик
-
-Следующие приёмы признаны недопустимыми и не должны попадать в спецификации, схемы или будущую реализацию:
-
-| Эвристика | Причина карантина |
-|---|---|
-| Квота «4 из 8 вопросов» | Фиксированная квота не отражает материальность пробела; уточнения должны определяться необходимостью решения, а не счётчиком. |
-| `risk = 0.25` и иные магические константы | Произвольное число без калибровки и доказательной базы создаёт ложную точность. |
-| Произвольные веса критериев | Веса без предрегистрации и измерений позволяют подогнать вывод; агрегация должна быть прозрачной и проверяемой. |
-| Жёсткий запрет уточнений | Увеличивает домысливание и `false-success`; вместо запрета используется ограниченный формальный запрос (`P5`). |
-| LLM-as-a-Judge как грейдер | Нестабилен и не является wire-level доказательством; заменяется детерминированными ассертами. |
-| «Тихие нули» вместо отсутствия данных | Превращают отсутствие прогона в ложный успех; заменяется `NOT_RUN -> NOT_EVALUATED` и явными статусами. |
-
-## 8. Non-goals
-
-Явно вне области проектирования:
-
-- реализация боевого runtime-кода продуктов, SDK, CLI-демонов и сетевых сервисов;
-- платные эксперименты и модельные прогоны в рамках проектного круга;
-- маркетинг, позиционирование для внешней аудитории, мультиязычные SDK;
-- доменные контракты, роли, квоты и данные конкретных продуктов;
-- замена нативных механизмов MCP, клиентов и профилей;
-- встраивание model router, LLM-судей и «универсальных» весов оценки.
-
-## 9. Границы публичного артефакта
-
-Репозиторий содержит только обезличенные архетипы интеграции (`docs/INTEGRATION-PATHS.md`), нейтральные идентификаторы `urn:agentx:*` и примеры на нейтральном домене `example-svc`. Персональные пути, внутренние хосты, ссылки на приватные репозитории, номера внутренних процессов, учётные данные и секреты не допускаются. Все тексты и схемы — оригинальный артефакт под лицензией MIT.
+Public examples use synthetic data. The core requires no daemon, sidecar or remote telemetry. Applications own deployment, network access, identity and secrets. See [standards](STANDARDS.md), [integration paths](INTEGRATION-PATHS.md) and [package specification](OPTIONAL-PACKAGE-SPEC.md).

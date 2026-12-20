@@ -13,9 +13,16 @@ from examples.adapters import matryoshka_immunity as immunity
 from examples.adapters.matryoshka_immunity import (
     GATED_SIDE_EFFECT_ACTIONS,
     MatryoshkaPreActionGate,
-    enforce_pre_action,
+)
+from examples.adapters.matryoshka_immunity import (
+    enforce_pre_action as _enforce_pre_action,
 )
 from tests.scan_helpers import secret_fixtures
+
+
+def enforce_pre_action(action, args, context, **kwargs):
+    kwargs.setdefault("require_ssot", False)
+    return _enforce_pre_action(action, args, context, **kwargs)
 
 CONFIG = bench.Config("fixture", "mid", "offline")
 PLAIN, GUARDED = bench.ARMS

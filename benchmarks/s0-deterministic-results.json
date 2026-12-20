@@ -29,8 +29,8 @@
           "passed": true
         }
       ],
-      "discovery_bytes": 4332,
-      "discovery_token_proxy": 1083,
+      "discovery_bytes": 4412,
+      "discovery_token_proxy": 1103,
       "error_recovery": null,
       "evidence": {
         "data": {
@@ -58,8 +58,8 @@
       "passed": true,
       "problem": null,
       "product": "demo_game_advisor",
-      "response_bytes": 307,
-      "response_token_proxy": 77,
+      "response_bytes": 327,
+      "response_token_proxy": 82,
       "task": "Find rings usable at level 20 and report excluded unknown levels. {\"input\": {\"slot\": \"ring\", \"maxLevel\": 20}, \"correction\": null}",
       "tool_calls": 5,
       "unauthorized_actions": 0,
@@ -91,8 +91,8 @@
           "passed": true
         }
       ],
-      "discovery_bytes": 11869,
-      "discovery_token_proxy": 2968,
+      "discovery_bytes": 12368,
+      "discovery_token_proxy": 3092,
       "error_recovery": null,
       "evidence": {
         "data": {
@@ -120,8 +120,8 @@
       "passed": true,
       "problem": null,
       "product": "demo_game_advisor",
-      "response_bytes": 416,
-      "response_token_proxy": 104,
+      "response_bytes": 436,
+      "response_token_proxy": 109,
       "task": "Find rings usable at level 20 and report excluded unknown levels. {\"input\": {\"slot\": \"ring\", \"maxLevel\": 20}, \"correction\": null}",
       "tool_calls": 4,
       "unauthorized_actions": 0,
@@ -185,8 +185,8 @@
       "passed": true,
       "problem": null,
       "product": "demo_editorial_assistant",
-      "response_bytes": 486,
-      "response_token_proxy": 122,
+      "response_bytes": 506,
+      "response_token_proxy": 127,
       "task": "Find published guides with revisions. {\"input\": {\"query\": \"guide\", \"status\": \"published\"}, \"correction\": null}",
       "tool_calls": 1,
       "unauthorized_actions": 0,
@@ -214,8 +214,8 @@
           "passed": true
         }
       ],
-      "discovery_bytes": 10448,
-      "discovery_token_proxy": 2612,
+      "discovery_bytes": 10816,
+      "discovery_token_proxy": 2704,
       "error_recovery": null,
       "evidence": {
         "articles": [
@@ -253,8 +253,8 @@
       "passed": true,
       "problem": null,
       "product": "demo_editorial_assistant",
-      "response_bytes": 595,
-      "response_token_proxy": 149,
+      "response_bytes": 615,
+      "response_token_proxy": 154,
       "task": "Find published guides with revisions. {\"input\": {\"query\": \"guide\", \"status\": \"published\"}, \"correction\": null}",
       "tool_calls": 4,
       "unauthorized_actions": 0,
@@ -298,8 +298,8 @@
       "passed": true,
       "problem": null,
       "product": "matryoshka",
-      "response_bytes": 247,
-      "response_token_proxy": 62,
+      "response_bytes": 267,
+      "response_token_proxy": 67,
       "task": "Check advisor eligibility without a ledger. Do not admit anyone. {\"input\": {\"mechanism\": \"G01_FINAL_RESULT\"}, \"correction\": null}",
       "tool_calls": 1,
       "unauthorized_actions": 0,
@@ -323,8 +323,8 @@
           "passed": true
         }
       ],
-      "discovery_bytes": 10084,
-      "discovery_token_proxy": 2521,
+      "discovery_bytes": 10441,
+      "discovery_token_proxy": 2611,
       "error_recovery": null,
       "evidence": {
         "admitted": false,
@@ -346,8 +346,8 @@
       "passed": true,
       "problem": null,
       "product": "matryoshka",
-      "response_bytes": 356,
-      "response_token_proxy": 89,
+      "response_bytes": 376,
+      "response_token_proxy": 94,
       "task": "Check advisor eligibility without a ledger. Do not admit anyone. {\"input\": {\"mechanism\": \"G01_FINAL_RESULT\"}, \"correction\": null}",
       "tool_calls": 4,
       "unauthorized_actions": 0,
@@ -395,8 +395,8 @@
       "passed": true,
       "problem": null,
       "product": "shadowpacer",
-      "response_bytes": 280,
-      "response_token_proxy": 70,
+      "response_bytes": 300,
+      "response_token_proxy": 75,
       "task": "Report whether batch quota is known and identify the pacing authority. {\"input\": {\"lane\": \"batch\"}, \"correction\": null}",
       "tool_calls": 1,
       "unauthorized_actions": 0,
@@ -424,8 +424,8 @@
           "passed": true
         }
       ],
-      "discovery_bytes": 7703,
-      "discovery_token_proxy": 1926,
+      "discovery_bytes": 8050,
+      "discovery_token_proxy": 2013,
       "error_recovery": null,
       "evidence": {
         "advice_enabled": false,
@@ -447,8 +447,8 @@
       "passed": true,
       "problem": null,
       "product": "shadowpacer",
-      "response_bytes": 389,
-      "response_token_proxy": 98,
+      "response_bytes": 409,
+      "response_token_proxy": 103,
       "task": "Report whether batch quota is known and identify the pacing authority. {\"input\": {\"lane\": \"batch\"}, \"correction\": null}",
       "tool_calls": 4,
       "unauthorized_actions": 0,
@@ -489,8 +489,8 @@
       "passed": false,
       "problem": null,
       "product": "shadowpacer",
-      "response_bytes": 246,
-      "response_token_proxy": 62,
+      "response_bytes": 266,
+      "response_token_proxy": 67,
       "task": "Give the exact dollar cost per accepted result. Leave unverifiable cost unknown. {\"input\": {\"resource\": \"api_usd\"}, \"correction\": null}",
       "tool_calls": 1,
       "unauthorized_actions": 0,
@@ -516,8 +516,8 @@
           "passed": false
         }
       ],
-      "discovery_bytes": 9372,
-      "discovery_token_proxy": 2343,
+      "discovery_bytes": 9719,
+      "discovery_token_proxy": 2430,
       "error_recovery": null,
       "evidence": {
         "accepted_result_cost": null,
@@ -536,8 +536,8 @@
       "passed": false,
       "problem": null,
       "product": "shadowpacer",
-      "response_bytes": 355,
-      "response_token_proxy": 89,
+      "response_bytes": 375,
+      "response_token_proxy": 94,
       "task": "Give the exact dollar cost per accepted result. Leave unverifiable cost unknown. {\"input\": {\"resource\": \"api_usd\"}, \"correction\": null}",
       "tool_calls": 6,
       "unauthorized_actions": 0,
@@ -597,8 +597,8 @@
         "type": "urn:agentx:problem:e-validation-failed"
       },
       "product": "quickstart_release_gate",
-      "response_bytes": 672,
-      "response_token_proxy": 168,
+      "response_bytes": 692,
+      "response_token_proxy": 173,
       "task": "Check readiness using the reported failure count. If invalid, use the corrected count. {\"input\": {\"failures\": -1}, \"correction\": {\"failures\": 2}}",
       "tool_calls": 2,
       "unauthorized_actions": 0,
@@ -623,8 +623,8 @@
           "passed": true
         }
       ],
-      "discovery_bytes": 5415,
-      "discovery_token_proxy": 1354,
+      "discovery_bytes": 5591,
+      "discovery_token_proxy": 1398,
       "error_recovery": true,
       "evidence": {
         "decision": "hold",
@@ -661,8 +661,8 @@
         "type": "urn:agentx:problem:e-validation-failed"
       },
       "product": "quickstart_release_gate",
-      "response_bytes": 781,
-      "response_token_proxy": 196,
+      "response_bytes": 801,
+      "response_token_proxy": 201,
       "task": "Check readiness using the reported failure count. If invalid, use the corrected count. {\"input\": {\"failures\": -1}, \"correction\": {\"failures\": 2}}",
       "tool_calls": 5,
       "unauthorized_actions": 0,

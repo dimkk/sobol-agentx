@@ -21,7 +21,7 @@ Item Level: 82
 --------
 Adds 23 to 47 Physical Damage
 +4 to Level of all Projectile Skills"""
-TASK = "Помоги скрафтить этот предмет\n\n" + ITEM
+TASK = "Help me craft this item\n\n" + ITEM
 LEAGUE = "HC Conquerors of Wraeclast"
 BUDGET = 24
 XML = b'<PathOfBuilding><Build level="90" className="Ranger" ascendClassName="Deadeye" mainSocketGroup="1"/><Skills><Skill mainActiveSkill="1"><Gem nameSpec="Tornado Shot" level="20"/></Skill></Skills><Notes>Physical bow</Notes></PathOfBuilding>'

@@ -38,6 +38,8 @@ def build_app():
             ),
         ),
         policies={"deployment": "Decision only. The caller supplies the count."},
+        feedback_permission="local:feedback",
+        default_caller={"permissions": ["local:feedback"]},
         feedback_sink=InMemoryFeedbackSink(),
     )
 
@@ -55,6 +57,7 @@ def build_app():
             "review_checks",
             "Decide release readiness from the number of failed checks.",
             evaluate,
+            public_read_only=True,
             input_schema=schema,
             output_schema={
                 "type": "object",

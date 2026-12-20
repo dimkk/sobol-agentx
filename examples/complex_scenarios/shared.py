@@ -21,13 +21,21 @@ def product(name, summary, *, value, verification, policies):
         value=value,
         verification=verification,
         policies=policies,
+        feedback_permission="local:feedback",
+        default_caller={"permissions": ["local:feedback"]},
         feedback_sink=InMemoryFeedbackSink(),
     )
 
 
 def tool(app, handler, **properties):
     app.register_capability(
-        Capability(handler.__name__, handler.__doc__, handler, input_schema=schema(properties))
+        Capability(
+            handler.__name__,
+            handler.__doc__,
+            handler,
+            public_read_only=True,
+            input_schema=schema(properties),
+        )
     )
 
 

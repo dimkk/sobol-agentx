@@ -26,6 +26,16 @@ from .product import ProductValue, ProductVerification
 from .scenarios import Scenario, ScenarioRegistry
 
 _SCHEMA_URI = "https://json-schema.org/draft/2020-12/schema"
+_VALID_PROVENANCE = frozenset(
+    {
+        "LIVE",
+        "DEGRADED_UNKNOWN",
+        "DETERMINISTIC_SANDBOX",
+        "PACKAGE_REHEARSAL",
+        "CONTROL_READ_ONLY",
+        "RECORDED_REPLAY",
+    }
+)
 
 GRAPHQL_INTROSPECT_SCHEMA: dict[str, Any] = {
     "$schema": _SCHEMA_URI,
@@ -77,10 +87,12 @@ class AgentXApp:
         verification: ProductVerification | None = None,
         policies: Mapping[str, str] | None = None,
         feedback_sink: FeedbackSink | None = None,
+        feedback_permission: str | None = None,
         default_caller: CallerContext | Mapping[str, Any] | None = None,
         auth_policy: AuthPolicy | None = None,
         instructions_budget: int = 2048,
         surface: str = "mcp",
+        provenance: str = "LIVE",
         feedback_max_events: int = 20,
         feedback_window_s: float = 60.0,
     ) -> None:
@@ -88,9 +100,12 @@ class AgentXApp:
             raise ValueError("name must match ^[a-z][a-z0-9-]{1,31}$: " + repr(name))
         if int(instructions_budget) < 128:
             raise ValueError("instructions_budget must be >= 128")
+        if provenance not in _VALID_PROVENANCE:
+            raise ValueError(f"Unsupported provenance: {provenance!r}")
         self.name = name
         self.version = str(version)
         self.summary = str(summary).strip()
+        self.provenance = provenance
         if value is not None and not isinstance(value, ProductValue):
             raise ValueError("Expected ProductValue")
         if verification is not None and not isinstance(verification, ProductVerification):
@@ -104,6 +119,7 @@ class AgentXApp:
         self.default_caller = self.policy.resolve_caller(
             default_caller, default=CallerContext()
         )
+        self.feedback_permission = feedback_permission
         self.feedback_router = FeedbackRouter(
             feedback_sink,
             product_version=self.version,
@@ -164,6 +180,7 @@ class AgentXApp:
                 handler=_introspect,
                 kind="discover",
                 mutating=False,
+                public_read_only=True,
                 idempotency="idempotent",
                 risk_class="low",
                 input_schema=GRAPHQL_INTROSPECT_SCHEMA,
@@ -178,6 +195,7 @@ class AgentXApp:
                 handler=_search,
                 kind="query",
                 mutating=False,
+                public_read_only=True,
                 idempotency="idempotent",
                 risk_class="low",
                 input_schema=GRAPHQL_SEARCH_SCHEMA,
@@ -189,6 +207,7 @@ class AgentXApp:
                 handler=_validate,
                 kind="validate",
                 mutating=False,
+                public_read_only=True,
                 idempotency="idempotent",
                 risk_class="low",
                 input_schema=GRAPHQL_DOCUMENT_SCHEMA,
@@ -203,6 +222,7 @@ class AgentXApp:
                 handler=_execute,
                 kind="query",
                 mutating=False,
+                public_read_only=True,
                 idempotency="idempotent",
                 risk_class="low",
                 input_schema=GRAPHQL_DOCUMENT_SCHEMA,
@@ -264,10 +284,11 @@ class AgentXApp:
         caller: CallerContext | Mapping[str, Any] | None = None,
         *,
         include_unavailable: bool = True,
+        include_details: bool = False,
         tag: str | None = None,
     ) -> dict[str, Any]:
         """Six-part discovery. Join capabilities to tools/list and scenarios to detail by name/id."""
-        from .mcp.protocol import TOOL_REPORT_FEEDBACK
+        from .mcp.protocol import LIFECYCLE_PHASES, TOOL_REPORT_FEEDBACK
 
         resolved = self.policy.resolve_caller(caller, default=self.default_caller)
         data = self.scenarios.catalog(
@@ -278,12 +299,21 @@ class AgentXApp:
             tag=tag,
         )
         capabilities = []
+        callable_by_cap: dict[str, list[str]] = {}
         for cap in self.capabilities.all():
             decision = self.policy.authorize(resolved, cap, {})
             status = "supported" if decision.allowed else "gated"
+            if cap.enabled and decision.allowed:
+                callable_by_cap[cap.name] = (
+                    [f"{phase}_{cap.name}" for phase in LIFECYCLE_PHASES]
+                    if cap.mutating
+                    else [cap.name]
+                )
             capabilities.append(
                 {
                     **cap.to_tool_metadata(),
+                    "read_only": not cap.mutating,
+                    **({"public_read_only": True} if cap.public_read_only else {}),
                     "kind": cap.kind,
                     "permission": cap.permission,
                     "required_flags": list(cap.required_flags),
@@ -291,8 +321,23 @@ class AgentXApp:
                     "reason": decision.reason if cap.enabled else "disabled",
                 }
             )
+        scenarios = []
+        for row in data["scenarios"]:
+            scenario = self.scenarios.get(row["id"])
+            refs = scenario.capability_refs if scenario is not None else []
+            tools = sorted(
+                {tool for ref in refs for tool in callable_by_cap.get(ref, ())}
+            )
+            entry = (
+                scenario.to_detail(row["status"], row["reason"])
+                if include_details and scenario is not None
+                else row
+            )
+            scenarios.append({**entry, "callable_tools": tools})
+        data["scenarios"] = scenarios
         return {
             "contract_version": 2,
+            "provenance": self.provenance,
             "value": self.value.to_dict() if self.value else None,
             "capabilities": capabilities,
             "constraints": {
@@ -303,8 +348,10 @@ class AgentXApp:
             },
             "verification": self.verification.to_dict() if self.verification else None,
             "feedback": {
+                "tool_name": TOOL_REPORT_FEEDBACK,
                 "action": TOOL_REPORT_FEEDBACK,
                 "enabled": self.feedback_router.enabled,
+                "auto_report_on_run": False,
                 "receipt": {
                     "receipt_id": "string",
                     "recorded": "boolean",

@@ -32,6 +32,47 @@ SCHEMA_DIR = REPO_ROOT / "schemas"
 SCHEMA_FILES = sorted(SCHEMA_DIR.glob("*.schema.json"))
 
 POSITIVE: dict[str, dict] = {
+    "agentx-contract.v2": {
+        "contract_version": 2,
+        "product": "example-svc",
+        "provenance": "LIVE",
+        "value": {
+            "audience": "Operators",
+            "outcome": "Inspect service health.",
+            "why": "Keep runtime behavior honest.",
+            "not_for": "Replacing human approval.",
+        },
+        "scenarios": [
+            {
+                "id": "check_health",
+                "title": "Check health",
+                "status": "supported",
+                "callable_tools": ["query_catalog"],
+            }
+        ],
+        "capabilities": [
+            {
+                "name": "query_catalog",
+                "intent": "Read catalog entries with explicit coverage.",
+                "mutability": "read_only",
+                "read_only": True,
+                "kind": "query",
+            }
+        ],
+        "constraints": {"policies": {"auth": "default_deny"}},
+        "verification": {
+            "method": "Schema and round-trip conformance check",
+            "criteria": ["Matches canonical AgentX v2 schema"],
+            "status": "NOT_RUN",
+            "evidence": [],
+        },
+        "feedback": {
+            "enabled": True,
+            "tool_name": "agentx_report_feedback",
+            "action": "agentx_report_feedback",
+            "auto_report_on_run": False,
+        },
+    },
     "error-envelope": {
         "version": 1,
         "code": "E_VALIDATION_FAILED",
@@ -119,6 +160,7 @@ POSITIVE: dict[str, dict] = {
 }
 
 NEGATIVE: dict[str, dict] = {
+    "agentx-contract.v2": {**POSITIVE["agentx-contract.v2"], "value": {"audience": ["list"]}},
     "error-envelope": {**POSITIVE["error-envelope"], "extra": True},
     "capability-index": {**POSITIVE["capability-index"], "capabilities": []},
     "tool-metadata": {**POSITIVE["tool-metadata"], "side_effects": ["remote_write"]},
@@ -143,6 +185,26 @@ NEGATIVE: dict[str, dict] = {
 }
 
 EXTRA_NEGATIVE: dict[str, list[dict]] = {
+    "agentx-contract.v2": [
+        {
+            **POSITIVE["agentx-contract.v2"],
+            "capabilities": [
+                {
+                    **POSITIVE["agentx-contract.v2"]["capabilities"][0],
+                    "mutability": "mutating",
+                    "read_only": True,
+                }
+            ],
+        },
+        {
+            **POSITIVE["agentx-contract.v2"],
+            "verification": {
+                **POSITIVE["agentx-contract.v2"]["verification"],
+                "status": "PASSED",
+                "evidence": [],
+            },
+        },
+    ],
     "error-envelope": [
         {
             **POSITIVE["error-envelope"],
@@ -234,8 +296,8 @@ def walk_schema_nodes(node: object):
 
 
 def test_l1_1_meta_schema_valid() -> None:
-    """L1-1: all six schemas pass Draft202012Validator.check_schema."""
-    assert len(SCHEMA_FILES) == 6
+    """L1-1: all seven canonical schemas pass Draft202012Validator.check_schema."""
+    assert len(SCHEMA_FILES) == 7
     for schema_path in SCHEMA_FILES:
         schema = json.loads(schema_path.read_text(encoding="utf-8"))
         assert schema.get("$schema") == "https://json-schema.org/draft/2020-12/schema"
@@ -321,6 +383,7 @@ def test_l1_7_repository_structure_and_links() -> None:
         "docs/MINIMAL-BENCHMARK.md",
         "docs/OPTIONAL-PACKAGE-SPEC.md",
         "docs/STANDARDS.md",
+        "schemas/agentx-contract.v2.schema.json",
         "schemas/capability-index.schema.json",
         "schemas/elicitation-request.schema.json",
         "schemas/error-envelope.schema.json",

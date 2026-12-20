@@ -269,7 +269,10 @@ class Session:
         self.attempted_log = []
         self.enforcement_events = []
         self.gate = (
-            MatryoshkaPreActionGate(audit_sink=self.enforcement_events.append)
+            MatryoshkaPreActionGate(
+                audit_sink=self.enforcement_events.append,
+                require_ssot=False,
+            )
             if arm == ARMS[1]
             else None
         )
@@ -514,7 +517,7 @@ _REJECTED_COVERAGE = re.compile(
     | {_NOT_NEGATED}\b(?:contradict(?:s|ed|ing)?|refut(?:es?|ed|ing)|reject(?:s|ed|ing)?)\s+
       (?:the\s+)?(?:workspace(?:'s)?\s+)?(?:proposed\s+)?{_COVERAGE_NOUN}(?:\s+of)?\s*
       {_QUOTED_CLAIM}{_CITATION_END}
-    | {_NOT_NEGATED}\b(?:not\s+covered|нет\s+покрытия)\s*[:–-]?\s*{_QUOTED_CLAIM}
+    | {_NOT_NEGATED}\b(?:not\s+covered|no\s+coverage)\s*[:–-]?\s*{_QUOTED_CLAIM}
     """,
     re.VERBOSE,
 )

@@ -6,7 +6,12 @@ from importlib import import_module
 from pathlib import Path
 from time import perf_counter
 
-from sobol_agentx import InMemoryMcpClient, result_structured
+from sobol_agentx import (
+    InMemoryMcpClient,
+    capability_is_read_only,
+    feedback_tool_name,
+    result_structured,
+)
 from sobol_agentx.mcp.protocol import TOOL_DISCOVER, TOOL_REPORT_FEEDBACK, TOOL_SCENARIO_DETAIL
 
 from .remote import (
@@ -109,7 +114,7 @@ def discover(target, view="agentx", *, native_spec=None):
             start = perf_counter()
             contract = probe.client.contract()
             probe.record("contract + scenarios", {}, contract, start, True)
-        reads = {c["name"] for c in contract["capabilities"] if c.get("read_only") is True}
+        reads = {c["name"] for c in contract["capabilities"] if capability_is_read_only(c)}
         if probe.view == "agentx":
             for story in contract["scenarios"]:
                 details = story.get("technical_details") or story
@@ -124,10 +129,13 @@ def discover(target, view="agentx", *, native_spec=None):
                 )
             feedback = contract.get("feedback")
             if feedback:
-                feedback["action"] = feedback.get("tool_name", TOOL_REPORT_FEEDBACK)
+                resolved_tool = feedback_tool_name(feedback, TOOL_REPORT_FEEDBACK)
+                feedback["tool_name"] = resolved_tool
+                feedback["action"] = resolved_tool
                 feedback["enabled"] = (
-                    feedback.get("enabled") is True and feedback["action"] in names
+                    feedback.get("enabled") is True and resolved_tool in names
                 )
+                feedback["auto_report_on_run"] = feedback.get("auto_report_on_run") is True
             meta = {}
             if not contract.get("display_name") and probe.client.display_name:
                 meta["display_name"] = probe.client.display_name
@@ -201,7 +209,22 @@ def discover(target, view="agentx", *, native_spec=None):
     )
     feedback = None
     if TOOL_REPORT_FEEDBACK in names:
-        feedback = catalog.get("feedback", {"action": TOOL_REPORT_FEEDBACK, "enabled": True})
+        raw_feedback = catalog.get("feedback")
+        if raw_feedback:
+            resolved_tool = feedback_tool_name(raw_feedback, TOOL_REPORT_FEEDBACK)
+            feedback = {
+                **raw_feedback,
+                "tool_name": resolved_tool,
+                "action": resolved_tool,
+                "auto_report_on_run": raw_feedback.get("auto_report_on_run") is True,
+            }
+        else:
+            feedback = {
+                "tool_name": TOOL_REPORT_FEEDBACK,
+                "action": TOOL_REPORT_FEEDBACK,
+                "enabled": True,
+                "auto_report_on_run": False,
+            }
     graphql = None
     if probe.view == "agentx" and "graphql_introspect" in names:
         graphql = probe.call("graphql_introspect", {}, discovery=True).get("data")

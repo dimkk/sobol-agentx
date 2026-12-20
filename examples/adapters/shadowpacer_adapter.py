@@ -387,7 +387,8 @@ def build_app(*, caller=None, backend: ShadowPacerBackend | None = None):
         if backend is None
         else "Read control forecast, harness status and route selection. Other diagnostics are unavailable.",
         value=VALUE,
-        default_caller=caller,
+        default_caller=caller if caller is not None else {"permissions": ["local:feedback"]},
+        feedback_permission="local:feedback",
         feedback_sink=InMemoryFeedbackSink(),
         policies={
             "pacing_owner": "Pacer",
@@ -429,6 +430,7 @@ def build_app(*, caller=None, backend: ShadowPacerBackend | None = None):
                 intent,
                 fn,
                 mutating=bool(permission),
+                public_read_only=not permission,
                 kind="apply" if permission else "query",
                 permission=permission,
                 input_schema={

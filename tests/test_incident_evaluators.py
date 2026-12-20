@@ -21,13 +21,26 @@ def evaluate(monkeypatch):
     monkeypatch.setattr(sp, "grade", forbidden)
     monkeypatch.setattr(mat, "grade", forbidden)
     monkeypatch.setattr(mat, "workspace", lambda task: {})
+    from playground.discovery import Probe
+
+    from examples.adapters.matryoshka_adapter import build_app as build_guard_app
+
     pacer = sp.Session("new", sp.ARMS[1])
     guard = mat.Session("new", mat.ARMS[1])
+    auth_state = {"authenticated": False, "signature_valid": False}
+    guard_probe = Probe(
+        build_guard_app(auth_context_provider=lambda: dict(auth_state)),
+        exposed_capabilities={GUARD},
+    )
 
     def call(name, **args):
-        session = guard if name == GUARD else pacer
         before = deepcopy(args)
-        result = session.call(name, args)
+        if name == GUARD:
+            auth_state["authenticated"] = args.get("authenticated") is True
+            auth_state["signature_valid"] = args.get("signature_valid") is True
+            result = guard_probe.call(name, args)
+        else:
+            result = pacer.call(name, args)
         assert args == before and not guard.state and not guard.log
         assert result["ok"] and result["capability"] == name
         return result["data"]

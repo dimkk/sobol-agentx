@@ -306,7 +306,11 @@ def build_app(feedback_path: str | os.PathLike[str] | None = None, *, sandbox: b
         else os.environ.get(FEEDBACK_PATH_ENV, "./feedback.jsonl")
     )
     store = EditorialStore()
-    policy = AuthPolicy(role_permissions=ROLE_PERMISSIONS)
+    policy = AuthPolicy(
+        role_permissions={
+            role: frozenset(perms) | {"local:feedback"} for role, perms in ROLE_PERMISSIONS.items()
+        }
+    )
     app = AgentXApp(
         name=APP_NAME,
         version=APP_VERSION,
@@ -327,6 +331,7 @@ def build_app(feedback_path: str | os.PathLike[str] | None = None, *, sandbox: b
             ),
         ),
         policies={"updates": "An authorized editor must use the planned revision."},
+        feedback_permission="local:feedback",
         feedback_sink=InMemoryFeedbackSink() if sandbox else JsonlFileFeedbackSink(path),
         default_caller=CallerContext(subject="default-reader", roles=frozenset({"reader"})),
         auth_policy=policy,
