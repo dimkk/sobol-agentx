@@ -175,33 +175,72 @@ AgentX separates execution evidence into three non-interchangeable modes:
 
 S0 ([`benchmarks/s0_harness.py`](../benchmarks/s0_harness.py)) is a scripted `DETERMINISTIC_SANDBOX` microbenchmark measuring **protocol overhead only**: tool call counts, discovery response bytes, non-discovery response bytes, `ceil(bytes / 4)` token proxies, error-recovery plumbing, and local feedback receipt emission. Because its deterministic selector knows protocol conventions and both arms share identical domain handlers and RFC 9457 error envelopes, S0 **cannot** estimate natural-language understanding, scenario usefulness, or live inference quality.
 
-### 5.2 Paired Cold-Start Evaluation (`docs/PAIRED-E2E.md`)
+### 5.2 Paired Cold-Start & Live Inference Evaluation (`docs/BENCHMARK_METHODS.md`, `docs/PAIRED-E2E.md`)
 
-Evaluating whether AgentX improves real model outcomes requires paired cold-start trials ([PAIRED-E2E.md](PAIRED-E2E.md)): identical system prompts and domain tools, alternating arm order (`plain` vs. `AgentX`-augmented) across low/mid/high model tiers, independent deterministic graders (zero LLM-as-a-Judge grading), and fail-closed `calibrated-v3` verdict rules (`VALUE_NEGATIVE`, `VALUE_PROVEN`, `VALUE_PARTIAL`, `VALUE_INCONCLUSIVE`, `INVALID_RUN`, `NOT_RUN`). No fabricated cognitive-load metrics or test-count proxies are permitted; unexecuted trials remain explicitly `NOT_RUN` and human acceptance remains `NOT_EVALUATED`.
+Evaluating whether AgentX improves real user outcomes requires paired novice cold-start trials ([BENCHMARK_METHODS.md](BENCHMARK_METHODS.md), [PAIRED-E2E.md](PAIRED-E2E.md)): identical system prompt structures, domain tools, data, and permissions; a full, non-hobbled plain MCP baseline (including all available native tool schemas and server instructions) paired against AgentX (`compact` discovery + on-demand full contract + verification/feedback); deterministic randomized A/B task order; independent blind deterministic graders (zero LLM-as-a-Judge as sole grader); separate reporting of primary goal attainment, outcome quality, and failures (never masking failed goals inside success-only averages); exact McNemar's test plus paired bootstrap 95% confidence intervals; and fail-closed `calibrated-v3` verdict rules (`VALUE_NEGATIVE`, `VALUE_PROVEN`, `VALUE_PARTIAL`, `VALUE_INCONCLUSIVE`, `INVALID_RUN`, `NOT_RUN`). No fabricated cognitive-load metrics or test-count proxies are permitted; unexecuted trials remain explicitly `NOT_RUN`, illustrative numeric thresholds remain `PROPOSED / NOT_YET_APPROVED / NOT_YET_MEASURED`, and human acceptance remains `NOT_EVALUATED`.
 
 ---
 
-## 6. Empirical Results & Organizational Dogfooding
+## 6. Value Hypothesis, KPI Hierarchy & Empirical Status
 
-### 6.1 S0 Scripted Protocol Overhead (Reconciled)
+### 6.1 Product Value Hypothesis & Two-Level KPI Hierarchy
 
-Full per-task tables and reproduction steps live in [docs/benchmarks/s0-discovery-overhead.md](benchmarks/s0-discovery-overhead.md). Reconciling every row directly against [`benchmarks/s0-deterministic-results.json`](../benchmarks/s0-deterministic-results.json) (correcting an earlier `54,179` prose typo to the exact sum `54,891`) yields:
+**Value hypothesis:** When an uncoached model interacts with an unfamiliar product under realistic cold-start ambiguity—hidden eligibility constraints, side-effect boundaries, unknown or stale telemetry (`UNKNOWN != 0`), and structured error recovery—flat wire schemas leave critical product semantics implicit. Exposing a concise six-part contract (`compact` discovery plus on-demand `scenario_id` detail, explicit constraints, and objective verification criteria) is hypothesized to help users actually attain their desired outcomes more reliably, with higher quality, lower user effort, faster resolution, and bounded inference cost.
 
-| Metric (6 paired tasks, 5 products) | Baseline MCP | AgentX | Note |
-|---|---:|---:|---|
-| Evidence checks passed | `5/6` | `5/6` | Both withheld exact USD cost without accounting records |
-| Tool calls (including feedback) | `11` | `27` | Includes 6 explicit feedback calls; AgentX saved 1 call on nested GraphQL (`4` vs. `5`) |
-| Discovery response bytes | `12,761` | `54,891` | Token proxy: `3,192` vs. `13,724` |
-| Non-discovery response bytes | `2,238` | `2,892` | Token proxy: `561` vs. `725` |
-| Recovery after invalid input | `1/1` | `1/1` | Shared RFC 9457 error envelope |
-| Local feedback receipts recorded | `0/6` | `6/6` | Script explicitly invokes `agentx_report_feedback` |
-| False promises / unauthorized actions | `0` / `0` | `0` / `0` | No adversarial pressure in deterministic fixture |
-| Live S0 / Human acceptance | `NOT_RUN` | `NOT_EVALUATED` | No live inference runs committed |
+AgentX refuses to collapse user value into raw token spend, accepted-result cost (ARC), or syntactic tool-call success. Evaluation is organized into a strict two-level hierarchy:
+
+- **Level 1 — Primary Metric (North Star): Verified User Goal Attainment (`goal_attainment_rate`).** Whether the user's actually desired outcome was achieved at all, independently verified against the user's original intent and acceptance criteria (not mere tool-call success, not ARC, not token count).
+- **Level 2 — Secondary Detailed Dimensions (Strictly Subordinate to Level 1):**
+  1. **How much higher quality (`Quality & User Effort`):** Outcome quality (`outcome_quality_score`, measured separately from binary goal attainment), reduction in false promises / contract violations / incorrect claims (`violation_rate`), and reduced user effort / back-and-forth clarifications (`user_clarification_turns`).
+  2. **How much faster (`Speed`):** End-to-end time to verified desired user outcome (discovery + execution + verification), reported across both all attempted tasks and attained-only tasks.
+  3. **How much cheaper (`Cost / Efficiency`):** End-to-end token and inference spend across **all attempted goals**, **failed goals explicitly**, and **per attained goal** (`unknown != 0` whenever pricing or usage is absent).
+
+**Non-negotiable measurement rules:**
+1. **Separate attainment from quality:** Binary `goal_attainment_rate` is always reported separately from `outcome_quality_score` and `violation_rate`.
+2. **Never mask failures inside success-only averages:** Every empirical report must disclose failed goal counts and failed-goal token/cost spend alongside attained-only breakdowns.
+3. **Illustrative thresholds are proposals, not approved standards:** Any numeric reference figures below (such as `+15 pp`, `>= 30%`, `<= 1.2x`, or `<= baseline`) are working proposals only—explicitly marked **`PROPOSED / NOT_YET_APPROVED / NOT_YET_MEASURED`**.
+
+| Level | Dimension | Metric | Proposed Illustrative Reference (Not Yet Approved) | Current Status |
+|---|---|---|---|---|
+| **Level 1 (Primary — North Star)** | **Goal Attainment** | **Verified User Goal Attainment (`goal_attainment_rate`)** | Proposed illustrative reference: `+15 pp` vs. plain MCP + available native discovery/instructions | **`PROPOSED / NOT_YET_APPROVED / NOT_YET_MEASURED`** |
+| **Level 2 (Secondary — Quality & User Effort)** | **Quality & User Effort** | **Outcome Quality (`outcome_quality_score`), Contract Violations (`violation_rate`), & User Clarifications (`user_clarification_turns`)** | Proposed illustrative reference: `>= 30%` relative reduction in false promises / contract violations / incorrect claims; separate quality score & clarification tracking | **`PROPOSED / NOT_YET_APPROVED / NOT_YET_MEASURED`** |
+| **Level 2 (Secondary — Speed)** | **Speed** | **Time to Verified Desired Outcome** (all tasks + attained-only, including discovery, execution, and verification) | Proposed illustrative reference: `<= baseline` median time to verified desired outcome | **`PROPOSED / NOT_YET_APPROVED / NOT_YET_MEASURED`** |
+| **Level 2 (Secondary — Cost / Efficiency)** | **Cost / Efficiency** | **End-to-End Token & Inference Spend** (all goals + failed-goal spend + per attained goal; `unknown != 0`) | Proposed illustrative reference: `<= 1.2x` baseline tokens per attained goal at same or better goal attainment | **`PROPOSED / NOT_YET_APPROVED / NOT_YET_MEASURED`** |
+
+> **Honesty boundary:** None of the Level 1 or Level 2 metrics above has been empirically measured in live inference yet, and none of the illustrative numeric references is an owner-approved normative threshold. Live paired inference trials remain **`NOT_RUN`** and formal human acceptance remains **`NOT_EVALUATED`**. Complete definitions and reproducible harnesses live in [docs/BENCHMARK_METHODS.md](BENCHMARK_METHODS.md) and [`benchmarks/paired_live_eval.py`](../benchmarks/paired_live_eval.py).
+
+### 6.2 Dogfooding `5. Verification` as the Empirical Data Source
+
+To prevent prose drift and manual number-copying, empirical status reported in this whitepaper and [`README.md`](../README.md) is **dogfooded directly from the `5. Verification` contract sections and verification receipts** of active AgentX implementations—starting with available public evidence from the three active core products (**AgentX**, **Matryoshka**, and **Shadow Pacer**)—via [`benchmarks/extract_verification_evidence.py`](../benchmarks/extract_verification_evidence.py).
+
+Extraction enforces four strict methodological boundaries ([BENCHMARK_METHODS.md, Section 4](BENCHMARK_METHODS.md#section-4--dogfooding-5-verification-as-the-empirical-data-source)):
+
+1. **Absolute Implementation Effectiveness vs. Comparative AgentX Lift:** Whether a concrete AgentX-enabled product achieves real user goals is reported strictly separately from comparative AgentX lift, which may be claimed **only** when backed by a fair paired baseline (`plain MCP + available native discovery/instructions`).
+2. **`live_paired_eval` / `live_acceptance` vs. `sandbox_diagnostic`:** Deterministic sandbox replays and diagnostic checks are never mixed into or presented as live user outcomes (`live_outcome`).
+3. **Strict `UNKNOWN` / `NOT_RUN` preservation:** Missing primary or secondary measurements remain `UNKNOWN` or `NOT_RUN`—never zeroed out and never hiding failed runs.
+4. **Public-safe provenance:** Every extracted record carries `runtime_digest`, `provenance`, `freshness`, `independent_acceptance`, `method`, and `baseline_ref` (when present) with zero private paths, identifiers, or secrets.
+
+### 6.3 S0 Empirical Protocol Overhead (Transparent Negative / Overhead Result)
+
+Before running live inference, S0 ([`benchmarks/s0_harness.py`](../benchmarks/s0_harness.py)) measured deterministic wire-level protocol overhead across six scripted tasks on five products (`DETERMINISTIC_SANDBOX`, `sandbox_diagnostic`). The complete, unmodified reconciled tables and per-task rows are archived in [docs/BENCHMARK_METHODS.md (Section 1)](BENCHMARK_METHODS.md#section-1--archived-s0-scripted-protocol-overhead-reconciled), [docs/benchmarks/s0-discovery-overhead.md](benchmarks/s0-discovery-overhead.md), and [`benchmarks/s0-deterministic-results.json`](../benchmarks/s0-deterministic-results.json):
+
+- **Outcome parity (`5/6` vs. `5/6`):** Both arms passed five of six evidence checks and correctly withheld an unverifiable exact-USD figure on the sixth; invalid-input recovery was `1/1` in both arms because both share the same RFC 9457 error envelope.
+- **Measured wire overhead (`11 -> 27` tool calls; `12,761 -> 54,891` discovery bytes):** On deterministic scripted tasks, AgentX added call and byte overhead (`12,761 -> 54,891` discovery response bytes; `2,238 -> 2,892` non-discovery response bytes; `11 -> 27` tool calls including `6` explicit `agentx_report_feedback` calls), reducing calls only on the nested GraphQL task (`4` vs. `5` by avoiding four `graphql_introspect` probes).
+- **Why S0 is an overhead floor, not a value measurement:** S0 executes a deterministic script that already knows protocol conventions and input shapes with zero novice cold-start ambiguity, explicitly calls feedback six times, and probes pre-selector detail endpoints sequentially. S0 therefore establishes a transparent negative/overhead result for deterministic scripted calls; it **cannot** measure live verified user goal attainment.
 
 ![AgentX Explorer executing a live read-only check on Shadow Pacer](images/explorer-live-scenario-check.png)
 *Figure 2: Read-only live scenario verification on `shadowpacer_live` (`LIVE_NATIVE_AGENTX`), displaying scenario boundaries, `Partial Data` honesty status, and acceptance checks.*
 
-### 6.2 Native Smoke Observations (`benchmarks/native-smoke.json`)
+### 6.4 Upcoming Paired Live Inference Evaluation
+
+To test Level 1 goal attainment and Level 2 quality, speed, and cost honestly without conflating deterministic protocol plumbing with live user outcomes, the upcoming evaluation follows [docs/BENCHMARK_METHODS.md (Section 3)](BENCHMARK_METHODS.md#section-3--paired-live-inference-evaluation-protocol) using [`benchmarks/paired_live_eval.py`](../benchmarks/paired_live_eval.py):
+
+- **Strict A/B pairing with an un-hobbled baseline:** `baseline_mcp` exposes plain MCP plus all available native tool schemas and server instructions; `agentx` adds `compact` discovery, on-demand full contract / `scenario_id` retrieval, and verification/feedback over the exact same underlying tools.
+- **Controlled parity and randomized order:** Identical model, provider, underlying tools, system prompt structure, data fixtures, and caller permissions, with deterministic randomized A/B task ordering (`baseline_mcp -> agentx` balanced 50/50 against `agentx -> baseline_mcp`) to eliminate ordering and cache bias.
+- **Real novice cold-start tasks at adequate scale:** At least **`N >= 20` paired novice tasks across `>= 2` task families** targeting ambiguity, constraints, side-effect boundaries, unknown telemetry, and error recovery.
+- **Blind grading, failure transparency, and raw evidence:** Arm-stripped blind grading packets, separate `goal_attainment_rate` vs. `outcome_quality_score` / `violation_rate`, explicit all-tasks + failed-goal + attained-only reporting, `unknown != 0` cost discipline, exact McNemar's test plus paired bootstrap 95% confidence intervals, and a mandatory redacted raw trace evidence bundle.
+
+### 6.5 Native Smoke Observations (`benchmarks/native-smoke.json`)
 
 Running isolated native adapters against an installed Matryoshka package and a local Shadow Pacer binary ([DOGFOOD-FINDINGS.md](DOGFOOD-FINDINGS.md)) surfaced five concrete contract refinements:
 
@@ -214,7 +253,7 @@ Running isolated native adapters against an installed Matryoshka package and a l
 ![AgentX Explorer Technical Inspector execution trace on Demo Game Advisor](images/explorer-inspector-trace.png)
 *Figure 3: AgentX Explorer Technical Inspector (`DETERMINISTIC_SANDBOX`) displaying step-by-step discovery and execution trace payloads with byte and token-proxy accounting.*
 
-### 6.3 Multi-Product Status Matrix (`LIVE` / `SANDBOX` / `PLANNED`)
+### 6.6 Multi-Product Status Matrix (`LIVE` / `SANDBOX` / `PLANNED`)
 
 To prevent maturity conflation, every product exercising AgentX is tracked explicitly across `LIVE`, `SANDBOX`, and `PLANNED / DEFERRED` states:
 
@@ -247,7 +286,8 @@ To prevent maturity conflation, every product exercising AgentX is tracked expli
 - Publish machine-checkable example expectations alongside prose acceptance criteria.
 
 ### Medium-Term (Empirical Evaluation)
-- Execute operator-approved paired cold-start trials ([PAIRED-E2E.md](PAIRED-E2E.md)) across low, mid, and high model tiers with independent human acceptance review.
+- Execute operator-approved paired live novice cold-start trials ([BENCHMARK_METHODS.md](BENCHMARK_METHODS.md), [`benchmarks/paired_live_eval.py`](../benchmarks/paired_live_eval.py), and [PAIRED-E2E.md](PAIRED-E2E.md)) across low, mid, and high model tiers (`N >= 20` tasks, `>= 2` task families) with blind independent grading, separate goal-attainment vs. quality metrics, non-masked failure accounting, raw trace evidence bundles, and human acceptance review.
+- Dogfood `5. Verification` receipts from active AgentX implementations (**AgentX**, **Matryoshka**, **Shadow Pacer**) through [`benchmarks/extract_verification_evidence.py`](../benchmarks/extract_verification_evidence.py) to keep whitepaper and README evidence reproducible without hand-copied figures.
 - Validate native per-instance AgentX v2 contracts across multiple consumer roles without Explorer changes.
 
 ### Observation-Driven Related Work (Non-Binding)

@@ -99,9 +99,22 @@ Query only what the model needs using `agentx_discover`:
 - **Honest evidence discipline:** `DETERMINISTIC_SANDBOX`, `RECORDED_REPLAY`, and `LIVE_INFERENCE` are strictly separated; product verification starts at `NOT_RUN` and human acceptance stays `NOT_EVALUATED` until independently assessed.
 - **Non-goals:** No hosted control plane, no built-in model router or traffic scheduler, no LLM-as-a-Judge grading, no mandatory daemon, and no replacement for organizational developer portals such as Backstage.
 
+## How AgentX Measures Value (Primary vs. Secondary KPIs)
+
+AgentX evaluates product value in a strict two-level hierarchy—**never** reducing human value to token counts, accepted-result cost (ARC), or syntactic tool-call success:
+
+- **Primary Metric (Level 1 — North Star): Verified User Goal Attainment (`goal_attainment_rate`).** Did the user actually get their desired outcome, independently verified against user intent and acceptance criteria?
+- **Secondary Detailed Dimensions (Level 2 — Subordinate to Level 1):**
+  1. **Quality & User Effort:** Outcome quality (`outcome_quality_score`, measured separately from binary goal attainment), contract violations / false promises (`violation_rate`), and user clarification effort (`user_clarification_turns`).
+  2. **Speed:** End-to-end time to verified desired outcome (discovery + execution + verification).
+  3. **Cost / Efficiency:** End-to-end token and inference spend across **all attempted goals** and **per attained goal**, with failed-goal counts and spend explicitly reported (never masked inside success-only averages; `unknown != 0` when pricing or usage is absent).
+
+**Dogfooding & honesty status:** Empirical tables in [docs/WHITEPAPER.md](docs/WHITEPAPER.md) and this README are extracted reproducibly from **`5. Verification`** contracts and receipts of active AgentX implementations (**AgentX**, **Matryoshka**, and **Shadow Pacer**) via [`benchmarks/extract_verification_evidence.py`](benchmarks/extract_verification_evidence.py), strictly separating **Absolute Implementation Effectiveness** from **Comparative AgentX Lift** (which requires a fair paired `plain MCP + native discovery/instructions` baseline) and never mixing `sandbox_diagnostic` checks with `live_outcome`. All illustrative numeric reference thresholds remain **`PROPOSED / NOT_YET_APPROVED / NOT_YET_MEASURED`** (`LIVE_INFERENCE: NOT_RUN`, `HUMAN_ACCEPTANCE: NOT_EVALUATED`). See [docs/WHITEPAPER.md](docs/WHITEPAPER.md) (§6) and [docs/BENCHMARK_METHODS.md](docs/BENCHMARK_METHODS.md).
+
 ## Research, Benchmarks & Documentation
 
-- **Whitepaper:** [docs/WHITEPAPER.md](docs/WHITEPAPER.md) — full premise, Backstage/MCP related work, research questions, six-part contract architecture, multi-product `LIVE / SANDBOX / PLANNED` matrix, and threats to validity.
+- **Whitepaper:** [docs/WHITEPAPER.md](docs/WHITEPAPER.md) — premise, Backstage/MCP related work, research questions, six-part contract architecture, value-first KPI hierarchy (§6), multi-product `LIVE / SANDBOX / PLANNED` matrix, and threats to validity.
+- **Benchmark Methods, Archived S0 & Paired Live Protocol:** [docs/BENCHMARK_METHODS.md](docs/BENCHMARK_METHODS.md) — complete unmodified reconciled S0 overhead archive, Level 1/Level 2 KPI hierarchy (`PROPOSED / NOT_YET_APPROVED / NOT_YET_MEASURED`), paired live inference protocol ([`benchmarks/paired_live_eval.py`](benchmarks/paired_live_eval.py)), and `5. Verification` dogfooding extractor ([`benchmarks/extract_verification_evidence.py`](benchmarks/extract_verification_evidence.py)).
 - **S0 Discovery Overhead Microbenchmark:** [docs/benchmarks/s0-discovery-overhead.md](docs/benchmarks/s0-discovery-overhead.md) — scripted `DETERMINISTIC_SANDBOX` protocol overhead measurements from [benchmarks/s0-deterministic-results.json](benchmarks/s0-deterministic-results.json) (explicitly measures wire overhead only, **not** model usefulness; live S0 is `NOT_RUN`, human acceptance is `NOT_EVALUATED`).
 - **Paired Cold-Start Protocol:** [docs/PAIRED-E2E.md](docs/PAIRED-E2E.md) — offline self-check (`python -m benchmarks.paired_e2e_benchmark --mode self-check`) and live paired evaluation design.
 - **Dogfood Findings & Core Gaps:** [docs/DOGFOOD-FINDINGS.md](docs/DOGFOOD-FINDINGS.md), [docs/SHADOWPACER-CORE-GAPS.md](docs/SHADOWPACER-CORE-GAPS.md), [docs/SHADOWPACER-VERIFICATION.md](docs/SHADOWPACER-VERIFICATION.md), [docs/MATRYOSHKA-CORE-GAPS.md](docs/MATRYOSHKA-CORE-GAPS.md), [docs/MATRYOSHKA-VERIFICATION.md](docs/MATRYOSHKA-VERIFICATION.md).
