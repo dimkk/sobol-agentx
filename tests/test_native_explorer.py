@@ -11,7 +11,7 @@ import pytest
 from playground.discovery import ROOT as REPO
 from playground.discovery import Probe, discover
 from playground.remote import BackendUnavailable, RemoteAgentXMcpClient
-from playground.runner import run
+from playground.runner import acceptance_checks, native_checks, run
 from playground.server import (
     LiveProductSpec,
     parse_live_product_arg,
@@ -267,6 +267,26 @@ def test_health_is_local_and_secret_free(backend, monkeypatch, required):
         assert not backend.calls
 
 
+@pytest.mark.parametrize("company, passed", [("Demo Studio", True), ("Other", False)])
+def test_plain_company_value(company, passed):
+    assert acceptance_checks({"company": company}, ["company = Demo Studio"]) == [
+        {"criterion": "company = Demo Studio", "passed": passed}
+    ]
+
+
+def test_typed_acceptance_and_presence():
+    data = {"booking_created": False, "scenario_only": True, "days": [], "info": {"x": None}}
+    criteria = ["booking_created = False", "scenario_only = True", "days = $present", "info.x=None"]
+    assert all(c["passed"] for c in acceptance_checks(data, criteria))
+    result = {"ok": True, "provenance": "LIVE", "data": data}
+    declared = ["booking_created=false", "scenario_only=true", "days", "info.x=null"]
+    checks = native_checks(result, declared, criteria + ["booking_created=true"])
+    assert [c["passed"] for c in checks] == [True] * 6 + [False]
+    for field in ("missing", "info.x"):
+        criterion = f"{field} = $present"
+        assert acceptance_checks(data, [criterion]) == [{"criterion": criterion, "passed": False}]
+
+
 def test_native_scenario_criteria(backend):
     client = RemoteAgentXMcpClient(backend.url, token_env=TOKEN_ENV)
     story = backend.contract["scenarios"][0]
@@ -274,12 +294,14 @@ def test_native_scenario_criteria(backend):
     criteria = ["decision=allow", "stats.count=2"]
     story["technical_details"]["verification"] = {"acceptance_criteria": criteria}
     backend.result["data"].update(decision="allow", stats={"count": 2})
-    assert run(client, "SP-01")["passed"]
+    report = run(client, "SP-01")
+    assert report["passed"]
+    assert sum(c["criterion"].startswith("read_only") for c in report["checks"]) == 1
 
     criteria.extend(["missing=false", "decision=deny"])
     report = run(client, "SP-01")
     assert not report["passed"]
-    assert [c["passed"] for c in report["checks"][-5:]] == [True, True, True, False, False]
+    assert [c["passed"] for c in report["checks"][-4:]] == [True, True, False, False]
 
     criteria[:] = ["decision=allow for clean prompt", "Review the decision"]
     report = run(client, "SP-01")

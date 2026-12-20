@@ -156,7 +156,8 @@ def test_explorer_ux_markup_contracts() -> None:
 
     # Expected-denial counterexamples get a distinct badge and hide success criteria.
     assert "Expected denial verified" in html
-    assert "verifiedDenial ? \"denial\"" in html
+    assert 'if (badge === "denial")' in html
+    assert ".tag.warn" in html
     assert ".denial {" in html
     assert "criteriaBox.hidden = true;" in html
     assert "function denialStatus(r)" in html
@@ -200,6 +201,15 @@ def test_explorer_js_helpers_unique_strings_and_denial_status() -> None:
       denial409: denialStatus({passed: true, result: {ok: false, status: 409}}),
       success: denialStatus({passed: true, result: {ok: true, status: 200}}),
       badStatus: denialStatus({passed: true, result: {ok: false, status: 400}}),
+      denial: checkVerdict({passed: true, result: {ok: false, status: 403}})[1],
+      manual: checkVerdict({passed: false, checks: [
+        {passed: true}, {passed: false, manual_review_required: true},
+      ]})[1],
+      mixed: checkVerdict({passed: false, checks: [
+        {passed: false}, {passed: false, manual_review_required: true},
+      ]})[1],
+      company: previewItem({company: "Demo Studio", id: "abcdef"}),
+      counts: summaryFacts({a:1,b:2,c:3,d:4,e:5,f:6,g:7,counts:{total:9}}, {})[6],
       previewName: previewItem({name: "n", title: "t", id: "i", status: "s"}),
       previewTitle: previewItem({title: "t", id: "i", status: "s"}),
       previewId: previewItem({id: "i", status: "s"}),
@@ -218,6 +228,7 @@ def test_explorer_js_helpers_unique_strings_and_denial_status() -> None:
         { criterion: "healthy=true", passed: true },
         { criterion: "healthy=true", passed: true },
         { criterion: "healthy=true", passed: false },
+        { criterion: "healthy=true", passed: false, manual_review_required: true },
         { criterion: "other = 1", passed: false },
       ]),
     }));
@@ -239,6 +250,11 @@ def test_explorer_js_helpers_unique_strings_and_denial_status() -> None:
         "denial409": 409,
         "success": 0,
         "badStatus": 0,
+        "denial": "denial",
+        "manual": "warn",
+        "mixed": "fail",
+        "company": "Demo Studio",
+        "counts": "counts \u00b7 total=9",
         "previewName": "n",
         "previewTitle": "t",
         "previewId": "i",
@@ -247,6 +263,7 @@ def test_explorer_js_helpers_unique_strings_and_denial_status() -> None:
         "checks": [
             {"criterion": "healthy=true", "passed": True},
             {"criterion": "healthy=true", "passed": False},
+            {"criterion": "healthy=true", "passed": False, "manual_review_required": True},
             {"criterion": "other = 1", "passed": False},
         ],
     }

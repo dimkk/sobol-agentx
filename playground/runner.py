@@ -8,14 +8,31 @@ from sobol_agentx import InMemoryMcpClient, McpServer, capability_is_read_only
 from .discovery import TOOL_REPORT_FEEDBACK, Probe, discover
 from .remote import RemoteAgentXMcpClient
 
+SPECIAL_LITERALS = {"True": True, "False": False, "None": None, "$present": "$present"}
 
-def check_fields(data, expectations):
+
+def parse_literal(text):
+    if text in SPECIAL_LITERALS:
+        return SPECIAL_LITERALS[text]
+    return json.loads(text)
+
+
+def field_value(data, path, missing=None):
+    for key in path.split("."):
+        data = data.get(key, missing) if isinstance(data, dict) else missing
+    return data
+
+
+def check_fields(data, expectations, seen=None):
     checks = []
     missing = object()
     for path, expected in expectations.items():
-        value = data
-        for key in path.split("."):
-            value = value.get(key, missing) if isinstance(value, dict) else missing
+        if seen is not None:
+            key = (path, json.dumps(expected, sort_keys=True))
+            if key in seen:
+                continue
+            seen.add(key)
+        value = field_value(data, path, missing)
         passed = value is not missing and (
             value is not None
             if expected == "$present"
@@ -25,23 +42,29 @@ def check_fields(data, expectations):
     return checks
 
 
-def acceptance_checks(data, criteria):
+def acceptance_checks(data, criteria, seen=None):
     """Evaluate complete equalities only. Leave qualified claims for human review."""
     checks = []
+    if seen is None:
+        seen = set()
     for criterion in criteria:
         match = re.fullmatch(r"([A-Za-z_]\w*(?:\.\w+)*)\s*=\s*(.+)", criterion.strip())
         if match:
             path, literal = match.groups()
             try:
-                expected = json.loads(literal)
+                expected = parse_literal(literal)
             except ValueError:
-                if re.fullmatch(r"[A-Za-z_][\w-]*", literal):
-                    expected = literal
-                else:
-                    match = None
+                expected = literal
+                if not re.fullmatch(r"[A-Za-z_][\w-]*", literal):
+                    if (
+                        not isinstance(field_value(data, path), str)
+                        or not re.fullmatch(r"[\w-]+(?: [\w-]+)+", literal)
+                        or re.search(r"\b(for|when|if|unless|with|after|before)\b", literal, re.I)
+                    ):
+                        match = None
             if match:
-                check = check_fields(data, {path: expected})[0]
-                checks.append({**check, "criterion": criterion})
+                for check in check_fields(data, {path: expected}, seen):
+                    checks.append({**check, "criterion": criterion})
                 continue
         checks.append(
             {
@@ -54,8 +77,8 @@ def acceptance_checks(data, criteria):
     return checks
 
 
-def native_checks(result, declared):
-    """Only evaluate explicit field checks. Prose acceptance criteria are for the owner."""
+def native_checks(result, declared, criteria=()):
+    """Evaluate native and acceptance expectations once per field and typed value."""
     checks = check_fields(result, {"ok": True})
     checks.append(
         {
@@ -64,23 +87,26 @@ def native_checks(result, declared):
         }
     )
     data = result.get("data", result)
+    seen = set()
     if isinstance(declared, dict):
-        return checks + check_fields(data, declared)
-    for item in declared:
-        if item == "result.ok":
-            continue
-        path, sep, expected = item.partition("=")
-        if sep:
+        checks.extend(check_fields(data, declared, seen))
+    else:
+        for item in declared:
+            if item == "result.ok":
+                continue
+            path, sep, literal = item.partition("=")
+            path = path.strip()
             try:
-                expected = json.loads(expected)
+                expected = parse_literal(literal.strip()) if sep else "$present"
             except ValueError:
-                pass
-        else:
-            expected = "$present"
-        if path.startswith("result."):
-            checks.extend(check_fields(result, {path[7:]: expected}))
-        else:
-            checks.extend(check_fields(data, {path: expected}))
+                expected = literal.strip()
+            if path.startswith("result.data."):
+                path = path.removeprefix("result.data.")
+            elif path.startswith("result."):
+                checks.extend(check_fields(result, {path[7:]: expected}))
+                continue
+            checks.extend(check_fields(data, {path: expected}, seen))
+    checks.extend(acceptance_checks(data, criteria, seen))
     return checks
 
 
@@ -196,13 +222,12 @@ def run(target, scenario, view="agentx", example=0, counter=False, arguments=Non
                 }
             )
         elif native:
-            checks.extend(native_checks(result, seed.get("checks", {})))
             verification = details.get("verification") or {}
             criteria = [
                 *story.get("acceptance_criteria", []),
                 *verification.get("acceptance_criteria", []),
             ]
-            checks.extend(acceptance_checks(result.get("data"), criteria))
+            checks.extend(native_checks(result, seed.get("checks", {}), criteria))
         elif spec["mode"] == "CONTROL_READ_ONLY":
             # Synthetic quota and routing predictions do not apply to a control service.
             checks.append(
