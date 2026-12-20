@@ -75,6 +75,8 @@ def build_app():
             "release_review",
             "Review a release",
             "Decide whether a release is ready.",
+            kind="user_goal",
+            expected_outcome="The reviewer sees whether failed checks block the release.",
             required_inputs=["failures"],
             capability_refs=["review_checks"],
             examples=[

@@ -8,7 +8,9 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from .schema import runtime_blocks_goal, validate_document
+from .schema import matching_observations, validate_document
+
+_LIVE_CLASSES = ("live_paired_eval", "live_acceptance")
 
 Outcome = Literal["accepted", "rejected", "not_run"]
 
@@ -128,15 +130,30 @@ class TelemetryEvent:
         if errors:
             raise ValueError(f"Invalid telemetry field {errors[0].field_path}")
 
-    def accepts_goal(self, goal_scope_id: str, observations=(), *, now=None) -> bool:
-        """Require a verified outcome and fresh evidence for every relevant component."""
-        return (
-            self.verified_user_goal_attainment == "PASSED"
-            and self.evidence_class in {"live_paired_eval", "live_acceptance"}
-            and self.goal_scope_id == goal_scope_id
-            and not validate_document(self.to_dict(), "telemetry-event").errors
-            and not any(runtime_blocks_goal(r, goal_scope_id, now=now) for r in observations)
+    def accepts_goal(
+        self, goal_scope_id: str, observations=(), *,
+        required_components: Mapping[str, str] | None = None, now=None,
+    ) -> bool:
+        """Check one event against its runtime and any additional pinned components."""
+        if required_components is not None and not required_components:
+            return False
+        matched = matching_observations(
+            observations, goal_scope_id, required_components or {}, now=now
         )
+        return self._matches_goal(goal_scope_id, matched)
+
+    def _matches_goal(self, goal_scope_id, matched) -> bool:
+        provenance = self.runtime_provenance
+        if (
+            self.verified_user_goal_attainment != "PASSED"
+            or self.evidence_class not in _LIVE_CLASSES
+            or self.goal_scope_id != goal_scope_id
+            or not provenance
+            or validate_document(self.to_dict(), "telemetry-event").errors
+        ):
+            return False
+        runtime = matched.get(provenance["runtime_artifact_id"])
+        return runtime is not None and all(runtime.get(k) == v for k, v in provenance.items())
 
     @classmethod
     def not_run(
@@ -217,6 +234,95 @@ _PRODUCT_FIELDS = (
     "duration_ms", "quality", "user_effort", "runtime_provenance", "baseline_cohort",
     "evidence_class",
 )
+
+
+def accepts_product(
+    contract: Mapping[str, Any],
+    goal_scope_id: str,
+    events: Iterable[TelemetryEvent],
+    observations: Iterable[Mapping[str, Any]],
+    *,
+    required_scenario_ids: Iterable[str],
+    required_components: Mapping[str, str],
+    now=None,
+) -> bool:
+    """Check a full contract against the release's independently pinned goals and digests.
+
+    Supply trusted events and observations for this release. A discovery subset or
+    an event passing its individual runtime check cannot establish product readiness.
+    """
+    required = set(required_scenario_ids)
+    if (
+        not required
+        or not required_components
+        or validate_document(contract, "agentx-contract.v2").errors
+    ):
+        return False
+    scenarios = contract["scenarios"]
+    verification = contract["verification"]
+    goals = {s["id"] for s in scenarios if s.get("kind") == "user_goal"}
+    if (
+        contract["provenance"] != "LIVE"
+        or contract.get("tag") is not None
+        or not contract.get("include_unavailable", True)
+        or contract.get("total", len(scenarios)) != len(scenarios)
+        or any("kind" not in s for s in scenarios)
+        or len({s["id"] for s in scenarios}) != len(scenarios)
+        or ("counts" in contract and sum(contract["counts"].values()) != len(scenarios))
+        or goals != required
+        or any(s["status"] != "supported" for s in scenarios if s["id"] in goals)
+        or verification["status"] != "PASSED"
+    ):
+        return False
+
+    target = verification["runtime_conformance"]
+    component = target["runtime_artifact_id"]
+    current = matching_observations(observations, goal_scope_id, required_components, now=now)
+    if (
+        component not in required_components
+        or not matching_observations([target], goal_scope_id, {}, now=now)
+        or component not in current
+        or any(
+            current[component].get(key) != target[key]
+            for key in (
+                "artifact_digest", "config_digest", "attestation_mode", "source_ref",
+                "dynamic_policy_digest", "secret_binding_id",
+            )
+            if key in target
+        )
+    ):
+        return False
+
+    attestations = {}
+    seen = set()
+    for item in verification["scenario_attestations"]:
+        scenario = item["scenario_id"]
+        if scenario not in goals or item["evidence_class"] not in _LIVE_CLASSES:
+            continue
+        if (
+            scenario in attestations
+            or not item.get("attestation_id")
+            or item["attestation_id"] in seen
+            or item["user_goal_attainment"]["status"] != "PASSED"
+            or item.get("runtime_digest") != target["loaded_revision_digest"]
+        ):
+            return False
+        seen.add(item["attestation_id"])
+        attestations[scenario] = item["evidence_class"]
+
+    covered = set()
+    for event in events:
+        if event.scenario_id not in goals:
+            continue
+        if (
+            event.scenario_id in covered
+            or event.evidence_class != attestations.get(event.scenario_id)
+            or not event._matches_goal(goal_scope_id, current)
+            or event.runtime_provenance["runtime_artifact_id"] != component
+        ):
+            return False
+        covered.add(event.scenario_id)
+    return covered == goals
 
 
 def percentile(values: Iterable[float], q: float) -> float | None:

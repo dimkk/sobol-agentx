@@ -124,8 +124,20 @@ class Scenario:
     status_reason: str | None = None
     guidance: ScenarioGuidance | None = None
     number: str | None = None
+    kind: str | None = None
+    expected_outcome: str | None = None
 
     def __post_init__(self) -> None:
+        if self.kind not in (None, "user_goal", "technical_operation"):
+            raise ValueError("Invalid scenario kind")
+        if self.kind == "user_goal" and (
+            not isinstance(self.expected_outcome, str)
+            or not self.expected_outcome.strip()
+            or not isinstance(self.acceptance_criteria, (list, tuple))
+            or not self.acceptance_criteria
+            or not all(isinstance(item, str) and item.strip() for item in self.acceptance_criteria)
+        ):
+            raise ValueError("User goals require an expected outcome and acceptance criteria")
         if self.number is not None:
             if not isinstance(self.number, str) or not re.fullmatch(r"[0-9]+", self.number):
                 raise ValueError("Expected a numeric scenario number")
@@ -166,6 +178,10 @@ class Scenario:
     def to_summary(self, status: ScenarioStatus, reason: str | None) -> dict[str, Any]:
         return {
             "id": self.id,
+            **({"kind": self.kind} if self.kind is not None else {}),
+            **({"expected_outcome": self.expected_outcome} if self.expected_outcome else {}),
+            **({"acceptance_criteria": list(self.acceptance_criteria)}
+               if self.kind == "user_goal" else {}),
             **({"number": self.number} if self.number is not None else {}),
             "title": self.title,
             "human_value": self.human_value,
