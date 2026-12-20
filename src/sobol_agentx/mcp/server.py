@@ -22,6 +22,7 @@ from ..errors import (
     validation_problem,
 )
 from ..feedback import BINDINGS, CATEGORIES
+from ..scenarios import SCENARIO_ID_PATTERN
 from ..schema import validate_document
 from .protocol import (
     INTERNAL_ERROR,
@@ -77,7 +78,7 @@ TOOL_SCENARIO_DETAIL_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
     "required": ["scenario_id"],
     "properties": {
-        "scenario_id": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{1,47}$"},
+        "scenario_id": {"type": "string", "pattern": SCENARIO_ID_PATTERN},
     },
 }
 
@@ -93,7 +94,7 @@ TOOL_REPORT_FEEDBACK_SCHEMA: dict[str, Any] = {
         },
         "severity": {"type": "string", "enum": ["low", "medium", "high", "critical"]},
         "summary": {"type": "string", "minLength": 1, "maxLength": 1000},
-        "scenario_id": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{1,47}$"},
+        "scenario_id": {"type": "string", "pattern": SCENARIO_ID_PATTERN},
         "tool_name": {"type": "string", "pattern": "^[a-z][a-z0-9_]{1,47}$"},
         "correlation_id": {"type": "string", "minLength": 1, "maxLength": 128},
         **{key: {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$"} for key in BINDINGS},
