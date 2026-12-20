@@ -139,8 +139,13 @@ def build_app(feedback_path: str | os.PathLike[str] | None = None, *, sandbox: b
             ),
         ),
         policies={"access": "Read-only queries over bundled data."},
+        feedback_permission="local:feedback",
         feedback_sink=InMemoryFeedbackSink() if sandbox else JsonlFileFeedbackSink(path),
-        default_caller=CallerContext(subject="tool-client", roles=frozenset({"reader"})),
+        default_caller=CallerContext(
+            subject="tool-client",
+            roles=frozenset({"reader"}),
+            permissions=frozenset({"local:feedback"}),
+        ),
         instructions_budget=2048,
     )
     adapter = GraphQLAdapter(

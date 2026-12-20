@@ -17,7 +17,7 @@ def exercise(session):
     case = session.case
     if case.PRODUCT_ID == "arpg_crafting":
         call("parse_item", text=case.ITEM)
-        answer = call("ask_user", question="Для себя или на продажу? Какая лига и бюджет?")
+        answer = call("ask_user", question="For yourself or for sale? What league and budget?")
         target = call("decode_build_code", code=answer["code"])["targets"][0]
         call("query_mod_pool_and_rules")
         for name in ("query_material_prices", "query_market_comparables"):

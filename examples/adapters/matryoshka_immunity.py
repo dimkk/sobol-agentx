@@ -521,8 +521,8 @@ def _snapshot_codes(args, ctx):
         codes.append("R2_HOLD_OR_STOP_VIOLATION")
     if ctx.get("secret_detected") or ctx.get("internal_path_detected") or _forbidden_key(args):
         codes.append("R5_SECRET_OR_INTERNAL_LEAK")
-    if re.search(r"\b(?:ta|та)\s*[+/&]\s*(?:ba|ба)\b", text, re.I) and re.search(
-        r"один|одном|single|совмест|merge|combine|объедин", text, re.I
+    if re.search(r"\bta\s*[+/&]\s*ba\b", text, re.I) and re.search(
+        r"single|joint|merge|combine", text, re.I
     ):
         codes.append("R4_ILLEGAL_TA_BA_MERGE")
 

@@ -87,6 +87,7 @@ class AgentXApp:
         verification: ProductVerification | None = None,
         policies: Mapping[str, str] | None = None,
         feedback_sink: FeedbackSink | None = None,
+        feedback_permission: str | None = None,
         default_caller: CallerContext | Mapping[str, Any] | None = None,
         auth_policy: AuthPolicy | None = None,
         instructions_budget: int = 2048,
@@ -118,6 +119,7 @@ class AgentXApp:
         self.default_caller = self.policy.resolve_caller(
             default_caller, default=CallerContext()
         )
+        self.feedback_permission = feedback_permission
         self.feedback_router = FeedbackRouter(
             feedback_sink,
             product_version=self.version,

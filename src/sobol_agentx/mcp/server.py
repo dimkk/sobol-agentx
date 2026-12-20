@@ -316,6 +316,8 @@ class McpServer:
         )
         self.default_caller = default_caller or app.default_caller
         self.caller_resolver = caller_resolver
+        if feedback_permission is None:
+            feedback_permission = app.feedback_permission
         if max_feedback_bytes < 1 or (
             feedback_permission is not None and not feedback_permission.strip()
         ):
@@ -331,8 +333,6 @@ class McpServer:
         )
 
     def _feedback_allowed(self, caller: CallerContext) -> bool:
-        if self.feedback_permission is None:
-            return True
         return self.app.policy.authorize(caller, self.feedback_capability, {}).allowed
 
     def _trusted_caller(self) -> CallerContext:

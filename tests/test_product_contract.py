@@ -96,7 +96,8 @@ def build_sample():
             ("Sample inspection of shelf seven",),
         ),
         policies={"loan_owner": "Desk"},
-        default_caller={"roles": ["reader"], "permissions": ["read"]},
+        default_caller={"roles": ["reader"], "permissions": ["read", "local:feedback"]},
+        feedback_permission="local:feedback",
         feedback_sink=InMemoryFeedbackSink(),
     )
     app.register_capability(

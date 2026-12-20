@@ -3,6 +3,7 @@
 import argparse
 import base64
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -181,6 +182,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Connection", "close")
         self.send_header("Cache-Control", "no-store")
+        if getattr(self, "local_session", False):
+            self.send_header(
+                "Set-Cookie",
+                f"agentx_auth_{self.server.server_port}={self.server.session_token}; "
+                "HttpOnly; SameSite=Strict; Path=/api/products/",
+            )
         if hasattr(self, "sid"):
             self.send_header("Set-Cookie", f"agentx={self.sid}; HttpOnly; SameSite=Strict; Path=/")
         self.end_headers()
@@ -198,13 +205,9 @@ class Handler(BaseHTTPRequestHandler):
         registry = self.server.registry
         get = self.command == "GET"
         if get and path == "/":
-            page = self.server.html.replace(
-                b'<meta name="agentx-session-token" content="" />',
-                (
-                    f'<meta name="agentx-session-token" content="{self.server.session_token}" />'
-                ).encode("ascii"),
-            )
-            return self.send(page)
+            if self.server.local_session:
+                self.local_session = True
+            return self.send(self.server.html)
         if get and path == "/api/products":
             return self.send(products(registry))
         if get and path == "/api/s0/results":
@@ -237,7 +240,10 @@ class Handler(BaseHTTPRequestHandler):
                 auth_header = self.headers.get("Authorization", "")
                 if auth_header.startswith("Bearer "):
                     supplied = auth_header[7:].strip()
-            if not supplied or not secrets.compare_digest(supplied, self.server.session_token):
+            if self.server.local_session and not supplied:
+                cookie = SimpleCookie(self.headers.get("Cookie", "")).get(f"agentx_auth_{port}")
+                supplied = cookie.value if cookie else ""
+            if not supplied.isascii() or not hmac.compare_digest(supplied, self.server.session_token):
                 return self.send({"error": "Valid session token required"}, 401)
         length = int(self.headers.get("Content-Length", 0))
         if not 0 < length <= 65536 or self.headers.get_content_type() != "application/json":
@@ -342,7 +348,10 @@ def serve(
     server.discovery_locks = {key: threading.Lock() for key in server.registry}
     server.sessions = OrderedDict()
     server.lock = threading.Lock()
-    token = api_token or os.environ.get("AGENTX_EXPLORER_TOKEN") or secrets.token_urlsafe(32)
+    token = api_token if api_token is not None else os.environ.get("AGENTX_EXPLORER_TOKEN")
+    server.local_session = token is None
+    if server.local_session:
+        token = secrets.token_urlsafe(32)
     if not isinstance(token, str) or not re.fullmatch(r"[!-~]{16,256}", token):
         raise ValueError("Invalid Explorer session token")
     server.session_token = token

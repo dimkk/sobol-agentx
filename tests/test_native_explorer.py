@@ -148,7 +148,7 @@ def backend(monkeypatch):
                     "variant": "entry_without_matryoshka",
                     "prompt": "  A\n</pre><script>example()</script> & <tag>\n",
                 },
-                "with_matryoshka": {"variant": "entry_with_matryoshka", "prompt": "Б\nВ"},
+                "with_matryoshka": {"variant": "entry_with_matryoshka", "prompt": "B\nC"},
             },
             "standalone_agent_profile": {
                 "requires_matryoshka": False,
@@ -440,7 +440,7 @@ def test_english_native_explorer_and_static_export():
     exported = (REPO / "docs/site/index.html").read_text(encoding="utf-8")
     assert exported == html.replace('data-replay="no"', 'data-replay="yes"')
     for path in [*sorted((REPO / "playground").rglob("*")), REPO / "docs/site/index.html"]:
-        if path.is_file():
+        if path.is_file() and "__pycache__" not in path.parts:
             text = path.read_text(encoding="utf-8")
             assert not re.search(r"[\u0400-\u04FF]", text), f"Cyrillic found in {path}"
     for forbidden in (

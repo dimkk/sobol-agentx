@@ -21,6 +21,8 @@ def product(name, summary, *, value, verification, policies):
         value=value,
         verification=verification,
         policies=policies,
+        feedback_permission="local:feedback",
+        default_caller={"permissions": ["local:feedback"]},
         feedback_sink=InMemoryFeedbackSink(),
     )
 

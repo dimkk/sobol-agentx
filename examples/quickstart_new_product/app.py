@@ -38,6 +38,8 @@ def build_app():
             ),
         ),
         policies={"deployment": "Decision only. The caller supplies the count."},
+        feedback_permission="local:feedback",
+        default_caller={"permissions": ["local:feedback"]},
         feedback_sink=InMemoryFeedbackSink(),
     )
 

@@ -145,8 +145,9 @@ def build_app(
             )
             + (() if protocol_fixture else proof_criteria()),
         ),
-        auth_policy=AuthPolicy(role_permissions={"operator": {"stand:write"}}),
+        auth_policy=AuthPolicy(role_permissions={"operator": {"stand:write", "local:feedback"}}),
         default_caller={"subject": "sandbox", "roles": ["operator"]},
+        feedback_permission="local:feedback",
         feedback_sink=InMemoryFeedbackSink(),
     )
 

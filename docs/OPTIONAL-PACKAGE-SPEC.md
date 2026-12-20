@@ -1,49 +1,10 @@
-# Спецификация опционального пакета (`OPTIONAL-PACKAGE-SPEC.md`)
+# Optional Python package specification
 
-Документ описывает Корзину C: крошечный опциональный Python-пакет `sobol-agentx` v0.1.0 (`import sobol_agentx`; рабочее имя, легко переименовывается). В v0.1.0 пакет реализован как installable/importable skeleton; здесь зафиксированы границы, сигнатуры, соответствие схемам 1:1 и объективный критерий полезности. Модельный прогон `S0` не выполнялся: `NOT_RUN` / `NOT_EVALUATED`.
+The distribution is `sobol-agentx` and the import is `sobol_agentx`. Python 3.11 or later is required. The core has no mandatory third-party runtime dependencies. Installing the package must never start a daemon, modify another repository, send telemetry or contact a service.
 
-## 1. Жёсткие ограничения пакета
+The following interface sketches describe the design. For exact exported names and signatures, consult [the implementation](../src/sobol_agentx/__init__.py). The package also provides application assembly, scenario registration, MCP transport, feedback, redaction and local metrics. GraphQL support is optional.
 
-- Python `>= 3.11`.
-- Ядро v0.1.0 использует только stdlib. Дополнения `[graphql]` и `[mcp-sdk]` устанавливаются отдельно. Независимая проверка схем через `jsonschema` входит в `[dev]`.
-- 0 демонов, 0 сетевых вызовов, 0 фоновых процессов, 0 встроенных HTTP-клиентов.
-- 0 промпт-инъекций: пакет не формирует и не инжектирует текст в промпт модели; телеметрия не инжектируется в промпт.
-- 0 доменной логики продуктов: никаких ролей доставки профилей, квот, policy packs, игровых или каталожных данных.
-- 0 секретов: пакет оперирует только структурными ссылками (`credential_ref`) и не читает значения учётных данных.
-- Рабочее имя `sobol_agentx` переименовываемо. Идентификаторы схем `urn:agentx:schema:*` от имени пакета не зависят.
-
-## 2. Состав модулей
-
-| Модуль | Публичные типы/функции | Назначение |
-|---|---|---|
-| `sobol_agentx.errors` | `ErrorEnvelope`, `ErrorItem`, `PatchOp`, `ErrorDetails` | Конверт ошибок, сортировка, лимит, редэкшн |
-| `sobol_agentx.capabilities` | `CapabilityIndex`, `CapabilityEntry`, `ToolMetadata` | Компактный индекс возможностей и семантические метаданные |
-| `sobol_agentx.lifecycle` | `LifecycleResult`, `PlanHandle`, `VerifyReport`, `VerifyCheck`, `Artifact`, `BudgetGuard` | Типизированные результаты фаз и конечный бюджет |
-| `sobol_agentx.telemetry` | `TelemetryEvent`, `Tokens` | Обезличенное событие прогона, fail-closed проверки |
-| `sobol_agentx.schema` | `validate_document` | Тонкий адаптер валидации Draft 2020-12 → `ErrorEnvelope` |
-| `sobol_agentx.canon` | `json_pointer`, `canonical_json_sha256` | RFC 6901 pointer и канонический SHA-256 JSON |
-
-Все dataclass-типы используют `slots=True` и предоставляют `to_dict()` / `from_dict()`; сериализация полей строго совпадает с именами в `schemas/*.schema.json`.
-
-### 2.0. Фактический состав v0.1.0 (`src/sobol_agentx/`)
-
-- `app.py` (`AgentXApp`), `scenarios.py` (`Scenario`, `ScenarioRegistry`, динамический статус), `capabilities.py` (`Capability`, `CapabilityRegistry`, `CallerContext`, `AuthPolicy`), `lifecycle.py` (`BudgetGuard`, `PlanHandle`, `VerifyReport`, `LifecycleResult`, `MutationLifecycle`), `graphql.py` (`GraphQLAdapter`, `GraphQLPolicy`), `feedback.py` (`FeedbackRouter`, `JsonlFileFeedbackSink`, `CallbackFeedbackSink`, `InMemoryFeedbackSink`), `metrics.py` (`MetricsCollector`, `TelemetryEvent`, `Tokens`), `errors.py` (`ProblemDetail` RFC 9457 + `ErrorEnvelope`), `schema.py` (`validate_document`, `load_bundled_schema`), `canon.py`, `redact.py`, `mcp/` (`protocol.py`, `server.py`, `client.py`).
-- `TelemetryEvent` живёт в `sobol_agentx.metrics` (модуль `sobol_agentx.telemetry` из ранней спецификации переименован без ломки JSON-схемы).
-- 6 канонических JSON-схем включены в wheel как package data (`sobol_agentx/schemas/*.schema.json`).
-- Offline-проверка v0.1.0: `pytest` (`L1-1..L1-10` — `PASS`, clean wheel install, E2E MCP stdio/in-memory на двух runnable demo, public-safe и coupling-скан); статус `S0` — `NOT_RUN` / `NOT_EVALUATED`.
-
-### 2.1. Соотношение с reuse-first и Value-First (без нового runtime)
-
-- **Корзина C не заменяет готовые OSS-средства:** eval-прогоны и телеметрия переиспользуют существующие harness (Inspect AI / Promptfoo) и стенд; `telemetry-event` — опциональный offline/dev конверт для воспроизводимости и fail-closed `NOT_RUN -> NOT_EVALUATED`, а не eval-движок и не промпт-инъекция.
-- **`errors` — профиль поверх RFC 9457 Problem Details:** `ErrorEnvelope` выравнивается по семантике с problem details и добавляет компактные поля `field_path`/`recovery_hint`/`retryable`/`next_step`; он не изобретает второй транспортный протокол ошибок.
-- **`capabilities` / `tool-metadata` — декларативный профиль:** при наличии нативного MCP `server/discover`/`tools/list`/`ToolAnnotations` и lazy search клиента они не дублируют discovery; дополнительные поля метаданных (`risk_class`/`preconditions`) вводятся только если потребляются детерминированной проверкой.
-- **`lifecycle` — условный контур:** для мутирующих/высокорисковых сценариев; для read-only сценариев не обязателен. Бюджеты — калибровка, а не универсальная норма.
-- **`elicitation`:** приоритет — нативный MCP `elicitation/create`; `elicitation-request.schema.json` (вне минимального ядра) применяется только там, где нативного механизма нет.
-- **`Value Catalog` не является модулем пакета:** по вердикту `CONDITIONAL / PROFILE-FIRST` профиль ценности/сценариев/границ размещается в нативных `instructions`/`resources`/`prompts` и `tools/list`; новая схема не добавляется по умолчанию (максимум 1 схема Draft 2020-12 только при доказанном остаточном пробеле в `S0`).
-
-## 3. `sobol_agentx.errors`
-
-### 3.1. Сигнатуры
+## Errors
 
 ```python
 from dataclasses import dataclass, field
@@ -108,17 +69,9 @@ class ErrorEnvelope:
     def to_dict(self) -> dict[str, Any]: ...
 ```
 
-### 3.2. Инварианты
+Sort errors by field path, code and message. Preserve the total before truncating to 20 items. Limit messages to 160 characters, recovery hints to 200 characters and suggested patches to eight operations. Use stable uppercase codes and RFC 6901 pointers. Exclude credentials from messages, details, references and patches. Validate serialized results against [the error schema](../schemas/error-envelope.schema.json).
 
-- `from_items` сортирует по `(field_path, code, message)`, ограничивает список `limit` (по умолчанию 20), ставит `truncated = len(items) > limit` и `total = len(items)` до усечения.
-- `message <= 160`, `recovery_hint <= 200`, `suggested_patch <= 8`.
-- `code` соответствует `^[A-Z][A-Z0-9_]{1,63}$`; `field_path` — валидный RFC 6901 pointer.
-- Редэкшн: значения секретов/учётных данных не допускаются в `message`, `recovery_hint`, `docs_ref`, `details`; ошибка конструктора при обнаружении секретоподобного материала либо при попытке передать секрет как отдельное поле.
-- Соответствие схеме: `schemas/error-envelope.schema.json` (включая вложенный `ErrorItem`, `PatchOp`, `ErrorDetails`).
-
-## 4. `sobol_agentx.capabilities`
-
-### 4.1. Сигнатуры
+## Capabilities
 
 ```python
 from dataclasses import dataclass
@@ -175,17 +128,13 @@ class ToolMetadata:
     def to_dict(self) -> dict[str, Any]: ...
 ```
 
-### 4.2. Инварианты
+Sort entries by name and serialize compact UTF-8 JSON with a default budget of 2048 bytes. When the complete list exceeds the limit, truncate the sorted tail and report the original total. Fail if a valid entry cannot fit. Prefer native lazy discovery where available.
 
-- `CapabilityIndex.to_json` сортирует `capabilities` по `name`, кодирует компактный детерминированный JSON и гарантирует размер `<= max_bytes` (цель 1.5–2 KB, по умолчанию 2048 байт).
-- Если полный индекс не помещается в `max_bytes`, `to_json` детерминированно усекает хвост отсортированного списка, выставляет `truncated: true` и сохраняет исходный `total` (число возможностей до усечения). Если даже одна запись не помещается, поднимается `ValueError` (fail-closed, без молчаливой потери полей).
-- `CapabilityIndex` — только для поверхностей без нативного lazy search (`cli`, `http`, `library`, либо `mcp` без клиентского deferred-механизма); при наличии нативного discovery он не является заменой `tools/list`.
-- `ToolMetadata` дополняет нативные `ToolAnnotations`: при `mutability == "read_only"` допустим только `side_effects == ["none"]`; наличие `"destructive"` требует `risk_class == "high"`.
-- Соответствие схемам: `schemas/capability-index.schema.json` и `schemas/tool-metadata.schema.json`.
+Use [capability indexes](../schemas/capability-index.schema.json) and [tool metadata](../schemas/tool-metadata.schema.json) to supplement native annotations. Read-only operations have no side effects. Destructive effects require high risk classification.
 
-## 5. `sobol_agentx.lifecycle`
+The MCP feedback tool requires a declared `feedback_permission` and a matching grant to the trusted caller. Registering a sink alone leaves access denied. A server may specify its own permission when constructing the transport.
 
-### 5.1. Сигнатуры
+## Lifecycle
 
 ```python
 from dataclasses import dataclass
@@ -263,20 +212,11 @@ class LifecycleResult:
     def to_dict(self) -> dict[str, Any]: ...
 ```
 
-### 5.2. Инварианты
+Count steps, retries and elapsed time independently. Each guard returns false on exhaustion and records the relevant limit. Return an error and budget details for an aborted operation. Bind plans to revisions, canonical hashes and expiry. Reject stale or altered plans. Preserve idempotency across retries and keep the product responsible for storage and rollback.
 
-- `BudgetGuard.step()` увеличивает `steps_used`; при превышении `max_steps` фиксирует `exhausted = "steps"` и возвращает `False`. `retry()` аналогично для `max_retries` (`exhausted = "retries"`). `tick(delta_s)` увеличивает `elapsed_s`; при превышении `wall_time_s` фиксирует `exhausted = "wall_time"` и возвращает `False`. Все проверки fail-closed.
-- `LifecycleResult` с `status == "aborted_budget"` требует `error` и `budget.exhausted != "none"`.
-- `status == "not_run"` требует `evaluation == "not_evaluated"`; `not_evaluated` никогда не трактуется как успех.
-- `phase == "plan"` и `status == "ok"` требуют `plan_handle`.
-- `phase in {"verify", "doctor"}` и `status == "ok"` требуют `verify_report`.
-- `VerifyReport.passed == True` требует `not_run == 0` и отсутствия проверок со статусами `fail` / `not_run`.
-- `PlanHandle.document_sha256` — 64 hex-символа канонического JSON плана (`canonical_json_sha256`).
-- Соответствие схеме: `schemas/lifecycle-result.schema.json`.
+Verification must distinguish passed, failed and skipped checks. An all-skipped report cannot pass. Record artifacts with stable identifiers and hashes and validate each phase against [the lifecycle schema](../schemas/lifecycle-result.schema.json).
 
-## 6. `sobol_agentx.telemetry`
-
-### 6.1. Сигнатуры
+## Telemetry
 
 ```python
 from dataclasses import dataclass
@@ -318,22 +258,11 @@ class TelemetryEvent:
     def from_dict(cls, data: dict[str, Any]) -> "TelemetryEvent": ...
 ```
 
-### 6.2. Инварианты (fail-closed)
+Validate each [telemetry event](../schemas/telemetry-event.schema.json) before serialization. A run marked `NOT_RUN` requires `NOT_EVALUATED` with null IAR and false-success values. An executed run requires PASS or FAIL, IAR from 0 to 100 and a Boolean false-success indicator.
 
-- `run_status == "NOT_RUN"` требует `quality_verdict == "NOT_EVALUATED"`. Превращение `NOT_RUN` в `PASS` или `FAIL` невозможно: `validate()`/`from_dict()` поднимают `TelemetryInvariantError` (наследник `ValueError`).
-- `run_status == "RUN"` требует `quality_verdict in {"PASS", "FAIL"}`.
-- `quality_verdict == "NOT_EVALUATED"` требует `iar is None` и `false_success is None` (никаких «тихих нулей» и `false`).
-- `quality_verdict in {"PASS", "FAIL"}` требует `iar: float` в диапазоне `0..100` и `false_success: bool`.
-- Если `effort_supported is False`, то `effort_actual == "not_supported"`. Если `effort_supported is True`, `effort_actual != "not_supported"` и соответствует `^[a-z][a-z0-9_-]{0,31}$`.
-- `reasoning_effort_requested` ортогонален грейду `LOW` / `MID` / `HIGH` и соответствует `^[a-z][a-z0-9_-]{0,31}$`.
-- `tokens.input/output/cached/reasoning >= 0`, `task_cost_usd >= 0`.
-- `to_jsonl()` возвращает одну строку без перевода строки в конце (перевод строки добавляет вызывающая сторона при записи JSONL).
-- Телеметрия обезличена: `run_id` — opaque-идентификатор `^[A-Za-z0-9._:-]{8,64}$`; никаких персональных данных и секретов. События не инжектируются в промпт.
-- Соответствие схеме: `schemas/telemetry-event.schema.json`.
+Record model grade separately from requested reasoning effort. Unsupported effort requires `effort_actual="not_supported"`. Token counts and cost must be nonnegative. Use opaque run IDs. Exclude personal data, credentials and prompt contents. Emit one JSON object per event and let the writer append the line ending.
 
-## 7. `sobol_agentx.schema`
-
-### 7.1. Сигнатура
+## Schema validation
 
 ```python
 from collections.abc import Mapping
@@ -345,19 +274,9 @@ def validate_document(
 ) -> ErrorEnvelope: ...
 ```
 
-### 7.2. Поведение
+An empty error list means the document passed validation. Return ordered field errors for violations. The bundled validator supports the Draft 2020-12 subset used by the package, including local references, conditionals, alternatives, constraints and closed records. Unsupported keywords must produce `E_VALIDATOR_UNSUPPORTED`. Test interoperability with an independent validator. The SDK additionally checks equality of feedback aliases in the [v2 contract](../schemas/agentx-contract.v2.schema.json).
 
-- Возвращает `ErrorEnvelope` из `sobol_agentx.errors`: пустой `errors` (`total: 0`, `truncated: false`) означает успех; непустой — нарушения схемы.
-- Порядок ошибок детерминирован: сортировка по `(field_path, code, message)`, лимит 20, корректные `truncated`/`total`.
-- Встроенный stdlib-валидатор, поддерживающий ключевые слова Draft 2020-12, необходимые для схем репозитория (`type`, `enum`, `const`, `pattern`, `required`, `properties`, `additionalProperties`, `items`, `minItems`, `maxItems`, `uniqueItems`, `minLength`, `maxLength`, `minimum`, `maximum`, `exclusiveMinimum`, `$ref` внутри документа, `allOf`, `anyOf`, `oneOf`, `not`, `if`/`then`/`else`, `contains`, `$defs`).
-- Если выбранный backend не поддерживает встретившееся ключевое слово схемы, функция `MUST` завершаться fail-closed ошибкой `E_VALIDATOR_UNSUPPORTED`, а не молчаливым `PASS`.
-- Необязательная зависимость `jsonschema` не импортируется на верхнем уровне модуля и не требуется для работы `errors`, `capabilities`, `lifecycle`, `telemetry`, `canon`.
-- Нарушения схемы отображаются в коды семейства `E_SCHEMA_*`; путь формируется как RFC 6901 pointer.
-- Соответствие схеме: результат соответствует `schemas/error-envelope.schema.json`.
-
-## 8. `sobol_agentx.canon`
-
-### 8.1. Сигнатуры
+## Canonical representation
 
 ```python
 from typing import Any
@@ -366,42 +285,8 @@ def json_pointer(*parts: str | int) -> str: ...
 def canonical_json_sha256(value: object) -> str: ...
 ```
 
-### 8.2. Поведение
+Escape tildes and slashes in RFC 6901 pointer tokens. Use stable key order, compact separators and UTF-8 for canonical JSON. Reject non-finite numbers. Hash the exact canonical bytes with SHA-256. Test equivalent inputs with different insertion orders and include non-ASCII text.
 
-- `json_pointer(*parts)` строит RFC 6901 pointer: пустой вызов возвращает `""`; части приводятся к строке; `~` экранируется как `~0`, `/` — как `~1`; каждая часть добавляется через `/`. Отрицательные индексы и недопустимые типы (кроме `str` и `int`) отклоняются `TypeError`/`ValueError`.
-- `canonical_json_sha256(value)` детерминированно сериализует JSON-значение (объекты — по отсортированным ключам, компактные разделители без пробелов, UTF-8, `ensure_ascii=False`, без `NaN`/`Infinity`), кодирует в UTF-8 и возвращает 64 hex-символа SHA-256.
-- Функция отклоняет не-JSON-типы и нестроковые ключи объектов fail-closed.
-- Используется для `document_sha256` плана, `stable_prefix_sha256` манифестов доставки слоёв и `artifact.sha256`.
-- Соответствие схеме: строковые значения `sha256` в `schemas/lifecycle-result.schema.json` (`^[0-9a-f]{64}$`).
+## Adoption decision
 
-## 9. Соответствие схемам 1:1
-
-| Схема | Тип пакета | Обязательные поля (совпадают с `required` схемы) |
-|---|---|---|
-| `error-envelope.schema.json` | `ErrorEnvelope`, `ErrorItem`, `PatchOp`, `ErrorDetails` | `version`, `code`, `message`, `retryable`, `errors`, `truncated`, `total`; элемент — `code`, `field_path`, `message`, `retryable` |
-| `capability-index.schema.json` | `CapabilityIndex`, `CapabilityEntry` | `version`, `product`, `surface`, `capabilities`, `truncated`, `total`; элемент — `name`, `intent`, `mutability`, `kind` |
-| `tool-metadata.schema.json` | `ToolMetadata` | `metadata_version`, `name`, `intent`, `mutability`, `idempotency`, `risk_class`, `preconditions`, `side_effects`, `requires_confirmation` |
-| `lifecycle-result.schema.json` | `LifecycleResult`, `PlanHandle`, `VerifyReport`, `VerifyCheck`, `Artifact`, `BudgetGuard` | `version`, `phase`, `status`, `evaluation`, `budget`; `BudgetGuard` — `max_steps`, `max_retries`, `wall_time_s`, `steps_used`, `retries_used`, `elapsed_s`, `exhausted`; `PlanHandle` — `plan_id`, `document_sha256`, `expected_revision`, `idempotency_key`; `VerifyReport` — `passed`, `checks`, `not_run` |
-| `telemetry-event.schema.json` | `TelemetryEvent`, `Tokens` | `event_version`, `run_id`, `run_status`, `quality_verdict`, `grade`, `reasoning_effort_requested`, `effort_supported`, `effort_actual`, `tokens`, `task_cost_usd`, `iar`, `false_success`; `Tokens` — `input`, `output`, `cached`, `reasoning` |
-| `elicitation-request.schema.json` | (вне минимального ядра; см. примечание) | `version`, `elicitation_id`, `phase`, `reason_code`, `prompt`, `questions`, `secrets_requested` |
-
-Примечание: `elicitation-request.schema.json` описывает опциональный формальный запрос уточнения. Если пакет когда-либо получит helper для него, имя типа и поля должны совпадать со схемой 1:1; в минимальное ядро Корзины C он не входит.
-
-## 10. Объективный критерий полезности: пакет или только стандарты
-
-Решение принимает владелец после независимых приёмок. Критерий измерим и не зависит от вкусовых предпочтений.
-
-| Критерий | Оставляем **только стандарты и схемы (Корзина B)** | Реализуем **опциональный пакет `sobol_agentx` (Корзина C)** |
-|---|---|---|
-| Реальное переиспользование | `< 2` внутренних Python-продукта готовы импортировать `>= 2` модуля из Корзины C | **`>= 2` внутренних Python-продукта** реально импортируют **`>= 2` общих модуля** (`ErrorEnvelope` + `canon` / `lifecycle` / `schema`) |
-| Runtime-цена | Любой рост внешних зависимостей, запуск демона или изменение wire-формата | Строго **0 обязательных внешних зависимостей** (stdlib-only Python `>= 3.11`), **0 демонов**, **0 изменений** нативных MCP-транспортов |
-| Эффект на `HIGH` / `CpAO` | Есть `HIGH`-drag (`ΔIAR < -1 п.п.` или `over-asking > +5 п.п.` или `CpAO > +20%`) | `HIGH`-drag отсутствует (`ΔIAR >= -1 п.п.`, `CpAO <= +20%`), а на stateful-сценариях (`S3`/`S4`) сохраняется или улучшается детерминизм ошибок и верификации |
-| Дрейф контрактов | Продукты написаны на разных языках и не делят валидатор | Единый код `ErrorEnvelope` + `canonical_json_sha256` + `validate_document` устраняет расхождение реализаций между продуктами |
-
-Дополнительно: если хотя бы один продукт требует сетевого/демонного поведения или обязательной тяжёлой зависимости, пакет отклоняется (Корзина D), а соответствующие стандарты остаются в силе.
-
-## 11. Границы поставки
-
-- В этом репозитории нет `pyproject.toml`, исходников пакета и тестов пакета: только спецификация.
-- Реализация (если одобрена) поставляется отдельным изменением с тестами на stdlib-only импорт, 1:1 соответствие схемам и негативные проверки fail-closed инвариантов.
-- Схемы в `schemas/` самодостаточны и могут использоваться без пакета.
+Measure the residual gap after native mechanisms and standards have been applied. Prefer shared code when independent integrations need the same invariant and deterministic tests show a reproducible benefit. Keep domain logic, authorization decisions, secret storage and network policy with the product. Apply the [benchmark thresholds](MINIMAL-BENCHMARK.md) before claiming improvements in acceptance, cost or recovery.

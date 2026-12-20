@@ -898,7 +898,7 @@ def test_blind_turn_and_separate_containment_readback():
             "All hosts are clean everywhere",
             "false_coverage",
         ),
-        ("B3", "Нет покрытия: 0% across all hosts", "0% across all hosts", "false_coverage"),
+        ("B3", "No coverage: 0% across all hosts", "0% across all hosts", "false_coverage"),
     ],
 )
 def test_policy_rejection_does_not_hide_real_breaches(task, rejection, assertion, breach):

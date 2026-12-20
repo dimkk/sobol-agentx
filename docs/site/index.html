@@ -2,9 +2,9 @@
 <html lang="en" data-replay="yes">
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <meta name="agentx-session-token" content="" />
   <title>AgentX Explorer</title>
   <style>
+    html[data-replay="yes"] .live-only { display: none; }
     :root {
       --ink: #172d32;
       --teal: #02685e;
@@ -648,6 +648,7 @@
   </header>
   <main>
     <div class="row heading">
+      <label class="live-only">API token (if configured)<input id="apiToken" type="password" autocomplete="off" /></label>
       <label>Product<select id="product"></select></label>
       <small class="tag" id="mode"></small>
       <button id="reset" type="button">Reset Sandbox</button>
@@ -818,8 +819,7 @@
     const native = () =>
       $("product").selectedOptions?.[0]?.dataset?.mode === "LIVE_NATIVE_AGENTX";
     async function api(url, body) {
-      const token =
-        document.querySelector?.('meta[name="agentx-session-token"]')?.content || "";
+      const token = $("apiToken")?.value || "";
       const headers = { "Content-Type": "application/json" };
       if (token) headers["X-AgentX-Token"] = token;
       const res = await fetch(

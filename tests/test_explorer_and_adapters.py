@@ -71,12 +71,14 @@ def test_products_and_discovery(tmp_path, monkeypatch):
         app = make()
         spec = discover(app.create_mcp_server())
         flat = discover(app, "baseline")
-        assert spec["scenarios"] and spec["tools"] and spec["feedback"]
+        assert spec["scenarios"] and spec["tools"]
         assert all("inputSchema" in t for t in spec["tools"])
         assert not any(t["name"].startswith("agentx_") for t in flat["tools"])
         assert not flat["feedback"] and flat["graphql"] is None
         if key == "sixth":
+            assert spec["feedback"] is None
             continue
+        assert spec["feedback"]
         for story in spec["scenarios"]:
             assert story["acceptance_criteria"]
             for counter in (False, True):

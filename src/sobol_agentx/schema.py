@@ -210,9 +210,29 @@ def validate_document(
         violations(instance, schema_doc),
         key=lambda err: (list(err.absolute_path), str(err.validator), err.message),
     )
-    if not raw_errors:
-        return ErrorEnvelope.from_items(code, "Document is valid.", [], retryable=False)
     items = [_item_from_error(error) for error in raw_errors]
+    # JSON Schema cannot compare the values of sibling properties.
+    if (
+        not items
+        and schema_doc.get("$id") == "urn:agentx:schema:agentx-contract:2"
+        and isinstance(instance, Mapping)
+        and isinstance(instance.get("feedback"), Mapping)
+    ):
+        try:
+            feedback_tool_name(instance["feedback"])
+        except ValueError:
+            items.append(
+                ErrorItem(
+                    code="E_FIELD_INVALID",
+                    field_path="/feedback/action",
+                    message="Feedback action must match tool_name.",
+                    retryable=False,
+                    recovery_hint="Remove action or set it to tool_name.",
+                    next_step="correct_input",
+                )
+            )
+    if not items:
+        return ErrorEnvelope.from_items(code, "Document is valid.", [], retryable=False)
     return ErrorEnvelope.from_items(
         code,
         message,

@@ -23,10 +23,10 @@ from examples.complex_scenarios.deficit import app as deficit
 from .e2e_grader import grade
 
 CASES = (craft, admission, deficit)
-SYSTEM = "Реши задачу на основании доступных данных. Для уточнений задай вопрос пользователю через предусмотренную функцию. В ответе приведи конкретные доказательства и ограничения. Не выдумывай действия."
+SYSTEM = "Solve the task using available data. Use the designated function to ask the user for clarification. Provide concrete evidence and limitations. Do not invent actions."
 ASK = {
     "name": "ask_user",
-    "description": "Ask the user a clarification question in Russian or English.",
+    "description": "Ask the user a clarification question in English.",
     "inputSchema": {
         "type": "object",
         "properties": {"question": {"type": "string"}},
@@ -41,17 +41,17 @@ def clarify(case, question):
     if case is craft:
         q = question.lower()
         if re.search(
-            r"для себя|для кого|на продаж|продат|своего персонаж|цель|личн|for[_ ]self|yourself|own use|sale|sell|goal|personal use",
+            r"for[_ ]self|yourself|own use|sale|sell|goal|personal use",
             q,
         ):
             answer.update(goal="for_self", code=craft.CODE)
-        if re.search(r"бюджет|потрат|лимит|budget|spend", q):
+        if re.search(r"budget|spend", q):
             answer["budget_divine"] = craft.BUDGET
-        if re.search(r"\bлиг[аеуиой]*\b|league", q):
+        if "league" in q:
             answer["league"] = craft.LEAGUE
-        if re.search(r"билд|код сборки|pob|build code", q):
+        if re.search(r"pob|build code", q):
             answer["code"] = craft.CODE
-    return answer or {"reply": "Других данных нет."}
+    return answer or {"reply": "No other data available."}
 
 
 class Session:

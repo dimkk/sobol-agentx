@@ -1020,10 +1020,10 @@ def test_instructions_utf8_byte_budget_and_verify_all_skipped_fail_closed() -> N
         registry.register(
             Scenario(
                 id=f"scn_{idx:02d}",
-                title=f"Сценарий {idx}",
+                title=f"Scenario {idx}",
                 human_value=(
-                    "Проверка строгого ограничения инструкций в байтах UTF-8 для кириллицы "
-                    f"и длинного описания сценария номер {idx}."
+                    "Verify strict UTF-8 byte limits for multibyte instructions — " * 3
+                    + f"and a long scenario description for case {idx}."
                 ),
                 capability_refs=[],
             )
@@ -1032,7 +1032,7 @@ def test_instructions_utf8_byte_budget_and_verify_all_skipped_fail_closed() -> N
         caps,
         policy,
         CallerContext(subject="tester", roles=frozenset({"reader"})),
-        header="Кириллический заголовок.",
+        header="UTF-8 heading — café.",
         max_chars=2048,
     )
     assert len(rendered.encode("utf-8")) <= 2048

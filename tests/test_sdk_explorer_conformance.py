@@ -15,7 +15,6 @@ Validates:
 from __future__ import annotations
 
 import json
-import re
 import secrets
 import threading
 from contextlib import contextmanager
@@ -25,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from jsonschema import Draft202012Validator
 from playground.discovery import discover, factories
-from playground.remote import DEFAULT_TOKEN_ENV, RemoteAgentXMcpClient
+from playground.remote import DEFAULT_TOKEN_ENV, BackendUnavailable, RemoteAgentXMcpClient
 from playground.runner import run
 from playground.server import LiveProductSpec, serve
 
@@ -265,7 +264,28 @@ def test_contradictory_mutability_and_read_only_rejected(cap, expected_error):
     assert validate_document(contract, "agentx-contract.v2").errors
 
 
-def test_contradictory_feedback_tool_name_and_action_rejected():
+def test_unmatched_quickstart_summary():
+    summary = factories()["quickstart_release_gate"]().contract_summary(tag="unmatched")
+    assert summary["scenarios"] == []
+    _canonical_v2_validator().validate(summary)
+    assert not validate_document(summary, "agentx-contract.v2").errors
+
+
+def test_feedback_without_declared_permission_is_denied():
+    app = _build_sdk_live_app()
+    assert not app.create_mcp_server()._feedback_allowed(app.default_caller)
+
+
+def test_contradictory_feedback_tool_name_and_action_rejected(monkeypatch):
+    contract = _build_sdk_live_app().contract_summary()
+    client = RemoteAgentXMcpClient("http://127.0.0.1:8080")
+    monkeypatch.setattr(client, "_request", lambda route: contract)
+    assert client.contract()
+    contract["feedback"]["action"] = "other_tool"
+    errors = validate_document(contract, "agentx-contract.v2").errors
+    assert errors[0].field_path == "/feedback/action"
+    with pytest.raises(BackendUnavailable):
+        client.contract()
     with pytest.raises(ValueError, match="Contradictory"):
         feedback_tool_name({"tool_name": "agentx_report_feedback", "action": "other_tool"})
 
@@ -430,15 +450,43 @@ def test_auth_policy_is_strict_default_deny():
         )
 
 
-def test_explorer_write_endpoints_require_session_token(monkeypatch):
-    monkeypatch.setenv(DEFAULT_TOKEN_ENV, secrets.token_hex(16))
+def test_local_session_cookie(monkeypatch):
+    monkeypatch.delenv("AGENTX_EXPLORER_TOKEN", raising=False)
     with _running(serve(port=0)) as server:
-        # GET / returns the runtime session token in the meta tag.
-        status, html = _http(server, "GET", "/")
-        assert status == 200
-        match = re.search(r'<meta name="agentx-session-token" content="([^"]+)" />', html)
-        assert match and match.group(1) == server.session_token
-        token = match.group(1)
+        conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        try:
+            conn.request("GET", "/")
+            response = conn.getresponse()
+            assert response.status == 200
+            assert server.session_token not in response.read().decode()
+            cookie = response.getheader("Set-Cookie")
+            assert "HttpOnly" in cookie and "SameSite=Strict" in cookie
+        finally:
+            conn.close()
+        path = "/api/products/quickstart_release_gate/reset"
+        assert _http(server, "POST", path, {})[0] == 401
+        headers = {"Cookie": cookie.split(";")[0]}
+        assert _http(server, "POST", path, {}, headers)[0] == 200
+
+
+@pytest.mark.parametrize("from_env", [False, True])
+def test_explorer_write_endpoints_require_session_token(monkeypatch, from_env):
+    token = secrets.token_hex(16)
+    if from_env:
+        monkeypatch.setenv("AGENTX_EXPLORER_TOKEN", token)
+    with _running(serve(port=0, api_token=None if from_env else token)) as server:
+        conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        try:
+            conn.request("GET", "/")
+            response = conn.getresponse()
+            assert response.status == 200 and token not in response.read().decode()
+            assert response.getheader("Set-Cookie") is None
+        finally:
+            conn.close()
+        path = "/api/products/quickstart_release_gate/reset"
+        cookie = {"Cookie": f"agentx_auth_{server.server_port}={token}"}
+        assert _http(server, "POST", path, {}, cookie)[0] == 401
+        assert _http(server, "POST", path, {}, {"Authorization": f"Bearer {token}"})[0] == 200
 
         # POST without token or with wrong token returns 401.
         for endpoint in ("run", "reset", "feedback"):
