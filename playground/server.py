@@ -212,6 +212,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(self.server.html)
         if get and path == "/api/products":
             return self.send(products(registry))
+        if get and path == "/api/session":
+            return self.send({"token_required": not self.server.local_session})
         if get and path == "/api/s0/results":
             return self.send(results())
         parts = path.split("/")

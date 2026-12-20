@@ -178,6 +178,10 @@
       color: #854000;
       background: #fff0c8;
     }
+    .denial {
+      color: #254248;
+      background: #d9eef0;
+    }
     .unsupported,
     .fail {
       color: #9e342c;
@@ -189,6 +193,9 @@
       font-weight: 600;
       margin: 12px 0;
       overflow-wrap: anywhere;
+    }
+    label[hidden] {
+      display: none;
     }
     textarea,
     input,
@@ -648,7 +655,11 @@
   </header>
   <main>
     <div class="row heading">
-      <label class="live-only">API token (if configured)<input id="apiToken" type="password" autocomplete="off" /></label>
+      <label class="live-only" id="apiTokenLabel" hidden
+        >Explorer API token (X-AgentX-Token, only when configured)
+        <input id="apiToken" type="password" autocomplete="off" />
+      </label>
+      <small id="sessionNote" class="live-only muted" hidden></small>
       <label>Product<select id="product"></select></label>
       <small class="tag" id="mode"></small>
       <button id="reset" type="button">Reset Sandbox</button>
@@ -723,6 +734,10 @@
           <label
             >Describe the gap or defect without personal data or secrets
             <input id="message" maxlength="1000" required pattern=".*\S.*" />
+          </label>
+          <label id="feedbackScenarioLabel" hidden
+            >Scenario attached to feedback (read-only)
+            <input id="feedbackScenario" readonly />
           </label>
           <button id="send">Send sandbox feedback</button>
         </form>
@@ -851,6 +866,9 @@
       generation++;
       $("result").replaceChildren();
       $("trace").replaceChildren();
+      $("criteria").hidden = false;
+      const criteriaBox = $("acceptanceCriteria");
+      if (criteriaBox) criteriaBox.hidden = false;
       $("error").textContent = "";
       $("stats").textContent =
         "Run an example to inspect requests and responses.";
@@ -864,6 +882,96 @@
       const list = node("ul");
       for (const item of items) list.append(node("li", item));
       return list;
+    }
+    function uniqueStrings(items) {
+      const seen = new Set();
+      const out = [];
+      for (const item of items || []) {
+        if (item === null || item === undefined) continue;
+        const text = typeof item === "string" ? item : JSON.stringify(item);
+        if (!text || seen.has(text)) continue;
+        seen.add(text);
+        out.push(text);
+      }
+      return out;
+    }
+    function denialStatus(r) {
+      const result = r?.result || {};
+      const data =
+        result.data && typeof result.data === "object" ? result.data : result;
+      const status = Number(result.status ?? data.status);
+      return result.ok === false &&
+        [401, 403, 409, 422].includes(status)
+        ? status
+        : 0;
+    }
+    function previewItem(item) {
+      if (item && typeof item === "object") {
+        for (const key of ["name", "title", "id", "status"]) {
+          if (item[key] !== undefined && item[key] !== null && item[key] !== "")
+            return String(item[key]);
+        }
+        return JSON.stringify(item);
+      }
+      return String(item);
+    }
+    function uniqueChecks(checks) {
+      const seen = new Set();
+      const out = [];
+      for (const check of checks || []) {
+        const key = JSON.stringify([
+          check.criterion ?? check.label,
+          check.passed ?? check.result,
+        ]);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(check);
+      }
+      return out;
+    }
+    function summaryFacts(data, obsLabels) {
+      const facts = [];
+      function flatten(o, depth = 0) {
+        if (depth > 20) return;
+        if (!o || typeof o !== "object") return;
+        for (const [k, v] of Object.entries(o)) {
+          if (k === "recovery_hints" || k === "recovery") continue;
+          const label = obsLabels[k] || k;
+          if (Array.isArray(v)) {
+            if (!v.length) facts.push(label + " · 0");
+            else if (v.length <= 7 && v.every((x) => typeof x === "string"))
+              facts.push(label + " · " + v.join(" → "));
+            else
+              facts.push(
+                label +
+                  " · " +
+                  v.length +
+                  " · " +
+                  v.slice(0, 3).map(previewItem).join(", ") +
+                  (v.length > 3 ? " …" : ""),
+              );
+          } else if (v && typeof v === "object") {
+            if (depth === 0 && k === "counts")
+              facts.push(
+                label +
+                  " · " +
+                  Object.entries(v)
+                    .map(
+                      ([ck, cv]) =>
+                        ck +
+                        "=" +
+                        (cv && typeof cv === "object"
+                          ? JSON.stringify(cv)
+                          : String(cv)),
+                    )
+                    .join(", "),
+              );
+            else flatten(v, depth + 1);
+          } else facts.push(label + " · " + String(v));
+        }
+      }
+      flatten(data);
+      return facts;
     }
     function gateReason(s) {
       if (s.data_mode === "GATED_WRITE_SCOPE")
@@ -1032,15 +1140,20 @@
       $("contract").hidden = false;
       $("agentProfile")?.remove();
       setBadge($("mode"), spec.mode, spec.provenance);
-      const summary = spec.summary || spec.value?.outcome || "";
-      $("about").textContent =
-        summary +
-        (replay
-          ? " · Read-only recording. Start the local server to edit inputs."
-          : "");
       const value = spec.value;
+      const outcomeText = value?.outcome || "";
+      const summary = spec.summary || outcomeText;
+      const summaryText = summary && summary !== outcomeText ? summary : "";
+      $("about").textContent = [
+        summaryText,
+        replay
+          ? "Read-only recording. Start the local server to edit inputs."
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
       $("outcome").textContent =
-        value?.outcome || "Product value has not been declared.";
+        outcomeText || "Product value has not been declared.";
       $("benefits").replaceChildren();
       if (value)
         $("benefits").append(
@@ -1050,6 +1163,7 @@
         );
       const tools = $("tools");
       tools.replaceChildren();
+      let renderedTools = 0;
       const listed = new Set();
       const phasesMap = spec.lifecycle || {};
       for (const cap of spec.capabilities || []) {
@@ -1066,17 +1180,24 @@
             cap.intent,
           ),
         );
+        renderedTools++;
       }
       // A plain MCP server can expose tools without an AgentX registry.
       for (const t of specs.baseline?.tools || [])
-        if (!listed.has(t.name)) tools.append(detail(t.name, t, t.description));
-      if (spec.graphql) tools.append(detail("GraphQL schema", spec.graphql));
+        if (!listed.has(t.name)) {
+          tools.append(detail(t.name, t, t.description));
+          renderedTools++;
+        }
+      if (spec.graphql) {
+        tools.append(detail("GraphQL schema", spec.graphql));
+        renderedTools++;
+      }
       if (!tools.childElementCount)
         tools.append(node("p", "No product tools available to this caller."));
       const constraints = spec.constraints || {};
-      const n = (specs.baseline?.tools || spec.tools || []).length,
-        p = Object.keys(constraints.policies || {}).length;
-      $("toolCount").textContent = "(" + n + (n === 1 ? " tool)" : " tools)");
+      const p = Object.keys(constraints.policies || {}).length;
+      $("toolCount").textContent =
+        "(" + renderedTools + (renderedTools === 1 ? " tool)" : " tools)");
       $("policyCount").textContent =
         "(" + p + (p === 1 ? " policy)" : " policies)");
       $("access").replaceChildren(
@@ -1133,7 +1254,7 @@
           items.push(node("span", "Product evidence · " + v.status, "tag"));
         if (v.method || v.question)
           items.push(fact("How to verify", v.method || v.question));
-        const criteria = v.criteria || v.acceptance_criteria || [];
+        const criteria = uniqueStrings(v.criteria || v.acceptance_criteria || []);
         if (criteria.length)
           items.push(node("h3", "Acceptance criteria"), bullets(criteria));
         const evidence = v.evidence || [];
@@ -1240,6 +1361,12 @@
       $("send").textContent = live ? "Send live feedback" : "Send sandbox feedback";
       $("report").hidden = false;
       $("send").disabled = false;
+      updateFeedbackScenario();
+    }
+    function updateFeedbackScenario() {
+      const attached = native() && story?.id ? story.id : "";
+      $("feedbackScenarioLabel").hidden = !attached;
+      $("feedbackScenario").value = attached;
     }
     function showReceipt(response) {
       $("receipt").replaceChildren(
@@ -1365,8 +1492,14 @@
         s.acceptance_criteria ||
         s.technical_details?.verification?.acceptance_criteria ||
         [];
+      const criteriaBox = node("div");
+      criteriaBox.id = "acceptanceCriteria";
+      const criteria = uniqueStrings(criteriaList);
+      if (criteria.length) {
+        criteriaBox.append(node("h3", "Acceptance criteria"), bullets(criteria));
+      }
       $("criteria").replaceChildren(
-        bullets(criteriaList),
+        criteriaBox,
         detail("Technical details", s),
       );
       if (s.guidance?.steps?.length) {
@@ -1407,6 +1540,7 @@
         if (s.guidance.reference)
           $("guidance").append(detail("Reference catalog", s.guidance.reference));
       }
+      updateFeedbackScenario();
       $("example").replaceChildren();
       const details = s.technical_details || s;
       for (const group of ["examples", "counterexamples"])
@@ -1496,38 +1630,30 @@
       const box = $("result"),
         data = r.result.data ?? r.result;
       const head = node("div", undefined, "row");
+      const denial = denialStatus(r);
+      const verifiedDenial = r.passed && denial;
+      const verdict = verifiedDenial
+        ? "Expected denial verified"
+        : r.passed
+          ? "Checks passed"
+          : "Checks failed";
       head.append(
         node(
           "span",
-          r.passed ? "Checks passed" : "Checks failed",
-          "tag " + (r.passed ? "pass" : "fail"),
+          verdict,
+          "tag " + (verifiedDenial ? "denial" : r.passed ? "pass" : "fail"),
         ),
       );
+      if (verifiedDenial) {
+        const criteriaBox = $("acceptanceCriteria");
+        if (criteriaBox) criteriaBox.hidden = true;
+      }
       const source = r.result.provenance || r.result.data?.provenance;
       if (source) head.append(setBadge(node("span"), source));
-      const obsLabels = spec.observation_labels || {};
-      const facts = [];
-      function flatten(o, depth = 0) {
-        if (depth > 20) return;
-        if (!o || typeof o !== "object") return;
-        for (const [k, v] of Object.entries(o)) {
-          const label = obsLabels[k] || k;
-          if (Array.isArray(v))
-            facts.push(
-              label +
-                " · " +
-                (v.length && v.length <= 7 && v.every((x) => typeof x === "string")
-                  ? v.join(" → ")
-                  : v.length),
-            );
-          else if (v && typeof v === "object") flatten(v, depth + 1);
-          else facts.push(label + " · " + String(v));
-        }
-      }
-      flatten(data);
+      const facts = summaryFacts(data, spec.observation_labels || {});
       const list = node("ul");
-      for (const check of r.checks)
-        list.append(node("li", (check.passed ? "✓ " : "× ") + check.criterion));
+      for (const check of uniqueChecks(r.checks))
+        list.append(node("li", ((check.passed ?? check.result) ? "✓ " : "× ") + (check.criterion ?? check.label)));
       const items = [head];
       const summary =
         r.result.human_summary ||
@@ -1543,8 +1669,9 @@
         items.push(node("p", text, "muted"));
       items.push(list, detail("Raw JSON · result", r.result));
       box.replaceChildren(...items);
-      if (r.result.recovery_hints) {
-        const help = node("p", r.result.recovery_hints.join(" "));
+      const hints = uniqueStrings(r.result.recovery_hints);
+      if (hints.length) {
+        const help = node("p", hints.join(" "));
         box.append(help);
         const details = story.technical_details || story;
         if (!replay && details.examples?.length) {
@@ -1561,7 +1688,7 @@
         "Last example · " +
         (story.question || story.title || story.id) +
         " · " +
-        (r.passed ? "Checks passed" : "Checks failed") +
+        verdict +
         " · Product evidence unchanged.";
       $("stats").textContent =
         r.trace.length +
@@ -1591,7 +1718,10 @@
         if (problem) {
           d.className = "problem";
           d.querySelector("summary").append(
-            node("small", (s.response.recovery_hints || []).join(" ")),
+            node(
+              "small",
+              uniqueStrings(s.response.recovery_hints).join(" "),
+            ),
           );
         }
         $("trace").append(d);
@@ -1690,12 +1820,25 @@
       }
     };
     async function init() {
+      let products, session;
       if (replay) {
         bundle = await api("bundle.json");
         $("run").textContent = "Replay Scenario";
         $("reset").textContent = "Clear Replay";
+        products = bundle.products;
+      } else {
+        session = await api("/api/session");
+        products = await api("/api/products");
       }
-      const products = replay ? bundle.products : await api("/api/products");
+      if (session) {
+        if (session.token_required) {
+          $("apiTokenLabel").hidden = false;
+        } else {
+          $("sessionNote").hidden = false;
+          $("sessionNote").textContent =
+            "Automatic local cookie session active · no Explorer API token needed · do not paste product backend tokens.";
+        }
+      }
       const requested = new URLSearchParams(location.search).get("product");
       for (const p of products) {
         const option = new Option(p.name, p.id);
