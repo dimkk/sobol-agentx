@@ -1383,7 +1383,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--bootstrap-samples",
         type=int,
         default=DEFAULT_BOOTSTRAP_SAMPLES,
-        help="Number of paired bootstrap resamples for 95% CIs.",
+        help="Number of paired bootstrap resamples for 95%% CIs.",
     )
     parser.add_argument(
         "--input",
