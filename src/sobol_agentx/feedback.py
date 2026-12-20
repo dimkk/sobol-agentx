@@ -170,6 +170,100 @@ class CallbackFeedbackSink:
         self._callback(dict(event))
 
 
+def _windows_dacl_sddl(path: Path) -> str | None:
+    """Return the effective NTFS DACL of a file in SDDL form, or None on failure."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        se_file_object = 1
+        dacl_security_information = 0x00000004
+
+        advapi32.GetNamedSecurityInfoW.argtypes = [
+            wintypes.LPCWSTR,
+            ctypes.c_int,
+            wintypes.DWORD,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+        advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(wintypes.ULONG),
+        ]
+        advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.restype = wintypes.BOOL
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
+
+        descriptor = ctypes.c_void_p()
+        result = advapi32.GetNamedSecurityInfoW(
+            str(path),
+            se_file_object,
+            dacl_security_information,
+            None,
+            None,
+            None,
+            None,
+            ctypes.byref(descriptor),
+        )
+        if result != 0 or not descriptor.value:
+            return None
+        try:
+            text = ctypes.c_void_p()
+            if (
+                not advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    descriptor,
+                    1,
+                    dacl_security_information,
+                    ctypes.byref(text),
+                    None,
+                )
+                or not text.value
+            ):
+                return None
+            try:
+                return ctypes.wstring_at(text.value)
+            finally:
+                kernel32.LocalFree(text)
+        finally:
+            kernel32.LocalFree(descriptor)
+    except Exception:  # noqa: BLE001 - diagnostics must stay secret-free
+        return None
+
+
+def _sddl_is_owner_only_protected(sddl: str | None, owner_sid: str) -> bool:
+    """True only when the DACL SDDL is protected and contains only owner ACEs."""
+    if not isinstance(sddl, str) or not sddl.startswith("D:") or not owner_sid:
+        return False
+    body = sddl[2:]
+    ace_start = body.find("(")
+    if ace_start == -1:
+        return False
+    if "P" not in body[:ace_start]:
+        return False
+    trustees: list[str] = []
+    for raw_ace in body[ace_start:].split("(")[1:]:
+        ace = raw_ace.split(")", 1)[0]
+        fields = ace.split(";")
+        if len(fields) != 6:
+            return False
+        trustee = fields[5]
+        if trustee != owner_sid:
+            return False
+        trustees.append(trustee)
+    return bool(trustees)
+
+
 def _restrict_windows_acl(path: Path) -> tuple[bool, str | None]:
     """Restrict an existing file's NTFS DACL to the current user only."""
     if os.name != "nt":
@@ -184,6 +278,7 @@ def _restrict_windows_acl(path: Path) -> tuple[bool, str | None]:
         token_query = 0x0008
         token_user = 1
         dacl_security_information = 0x00000004
+        protected_dacl_security_information = 0x80000000
         se_file_object = 1
 
         kernel32.GetCurrentProcess.restype = wintypes.HANDLE
@@ -285,12 +380,21 @@ def _restrict_windows_acl(path: Path) -> tuple[bool, str | None]:
             ):
                 return False, "GetSecurityDescriptorDacl failed"
             result = advapi32.SetNamedSecurityInfoW(
-                str(path), se_file_object, dacl_security_information, None, None, dacl, None
+                str(path),
+                se_file_object,
+                dacl_security_information | protected_dacl_security_information,
+                None,
+                None,
+                dacl,
+                None,
             )
             if result != 0:
                 return False, f"SetNamedSecurityInfoW failed ({result})"
         finally:
             kernel32.LocalFree(descriptor)
+        sddl = _windows_dacl_sddl(path)
+        if not _sddl_is_owner_only_protected(sddl, sid_str):
+            return False, "Windows DACL verification failed"
         return True, None
     except Exception as exc:  # noqa: BLE001 - diagnostics must stay secret-free
         return False, type(exc).__name__
@@ -317,20 +421,20 @@ class JsonlFileFeedbackSink:
         self._acl_state = "pending" if os.name == "nt" else "posix_0600"
         self._acl_error: str | None = None
 
-    def security_diagnostics(self) -> dict[str, str | None]:
+    def security_diagnostics(self) -> dict[str, Any]:
         """Return secret-free permission hardening diagnostics."""
-        info: dict[str, str | None] = {
+        if os.name == "nt":
+            hardened = self._acl_state == "owner_only"
+            hardening = "windows_owner_only_dacl" if hardened else self._acl_state
+        else:
+            hardened = hasattr(os, "fchmod")
+            hardening = "posix_0600" if hardened else "umask"
+        return {
             "platform": "windows" if os.name == "nt" else "posix",
-            "hardening": None,
+            "hardening": hardening,
+            "hardened": hardened,
             "fallback_reason": self._acl_error,
         }
-        if os.name == "nt":
-            info["hardening"] = (
-                "windows_owner_only_dacl" if self._acl_state == "owner_only" else self._acl_state
-            )
-        else:
-            info["hardening"] = "posix_0600" if hasattr(os, "fchmod") else "umask"
-        return info
 
     def _harden(self, fd: int) -> None:
         if hasattr(os, "fchmod"):

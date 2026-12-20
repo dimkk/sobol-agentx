@@ -201,6 +201,26 @@ verification:
     - "Capability index matches the contract capabilities exactly."
   status: NOT_RUN
   evidence: []
+onboarding_prompts:
+  first_prompt: "Discover the sobol-agentx contract and summarize its capabilities and scenarios."
+  prompts:
+    - "Discover the sobol-agentx contract and summarize its capabilities and scenarios."
+    - "Show the acceptance criteria for progressive discovery and the read-only Explorer scenario."
+    - "Validate the contract and capability index against the published schemas."
+standalone_agent_profile:
+  name: "AgentX Product Agent"
+  role: "read_only_product_guide"
+  audience: "New agents onboarding to a product that exposes an AgentX v2 contract."
+  capabilities:
+    - agentx_discover
+    - agentx_scenario_detail
+    - contract_validate
+    - onboarding_prompts
+  constraints:
+    - "Use the loopback-only transport and never log bearer tokens."
+    - "Report verification.status as NOT_RUN until live acceptance evidence exists."
+  limitations:
+    - "Mutations and service lifecycle operations require an operator or admin role."
 feedback:
   enabled: true
   tool_name: agentx_report_feedback

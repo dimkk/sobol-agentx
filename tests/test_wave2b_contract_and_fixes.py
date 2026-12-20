@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -12,11 +13,13 @@ from pathlib import Path
 import pytest
 import yaml
 from jsonschema import Draft202012Validator
+from playground import remote as remote_module
 from playground import runner as runner_module
 from playground.remote import BackendUnavailable, RemoteAgentXMcpClient
 from playground.runner import acceptance_checks, run
 
 from sobol_agentx import FeedbackRouter, JsonlFileFeedbackSink
+from sobol_agentx import feedback as feedback_module
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -38,6 +41,10 @@ def test_self_contract_and_capability_index_are_schema_valid() -> None:
     assert contract["contract_version"] == 2
     assert contract["product"] == "sobol-agentx"
     assert contract["provenance"] == "DETERMINISTIC_SANDBOX"
+    assert isinstance(contract["onboarding_prompts"], dict)
+    assert contract["onboarding_prompts"]["prompts"]
+    assert isinstance(contract["standalone_agent_profile"], dict)
+    assert contract["standalone_agent_profile"]["capabilities"]
     assert index["product"] == "sobol-agentx"
     assert index["truncated"] is False
     assert index["total"] == len(index["capabilities"])
@@ -221,7 +228,160 @@ def test_feedback_sink_correlation_and_permission_hardening(tmp_path: Path) -> N
     assert "token" not in json.dumps(diagnostics).lower()
     if os.name == "nt":
         assert diagnostics["hardening"] == "windows_owner_only_dacl"
+        assert diagnostics["hardened"] is True
         assert diagnostics["fallback_reason"] is None
     else:
         assert diagnostics["hardening"] == "posix_0600"
+        assert diagnostics["hardened"] is True
         assert (path.stat().st_mode & 0o777) == 0o600
+
+
+def test_remote_token_file_rejects_links_reparse_and_non_regular(tmp_path, monkeypatch) -> None:
+    token_file = tmp_path / "bearer.txt"
+    token_file.write_text("tok-secret-value\n", encoding="ascii")
+    env = "W2B_REPARSE_TOKEN"
+    monkeypatch.delenv(env, raising=False)
+    monkeypatch.setenv(env + "_FILE", str(token_file))
+    client = RemoteAgentXMcpClient("http://127.0.0.1:9", token_env=env)
+    assert client._token == "tok-secret-value"
+
+    # A directory (or any non-regular file) is rejected before reading.
+    assert remote_module._read_token_file(str(tmp_path)) == ""
+
+    class _ReparseStat:
+        st_mode = stat.S_IFREG | 0o600
+        st_file_attributes = remote_module._FILE_ATTRIBUTE_REPARSE_POINT
+        st_size = 17
+
+    real_lstat = os.lstat
+
+    def fake_lstat(path, *args, **kwargs):
+        if os.path.abspath(str(path)) == os.path.abspath(str(token_file)):
+            return _ReparseStat()
+        return real_lstat(path, *args, **kwargs)
+
+    # A Windows reparse point / POSIX symlink reported by lstat fails closed.
+    with monkeypatch.context() as patch:
+        patch.setattr(remote_module.os, "lstat", fake_lstat)
+        assert remote_module._read_token_file(str(token_file)) == ""
+        client._token = ""
+        with pytest.raises(BackendUnavailable) as excinfo:
+            client._refresh_token()
+        assert "tok-secret-value" not in str(excinfo.value)
+        assert "bearer.txt" not in str(excinfo.value)
+
+    # An os.path.islink hit is also rejected without opening the file.
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            remote_module.os.path,
+            "islink",
+            lambda path: os.path.abspath(str(path)) == os.path.abspath(str(token_file)),
+        )
+        assert remote_module._read_token_file(str(token_file)) == ""
+
+    # Real symlinks are refused wherever the platform/account can create one.
+    link = tmp_path / "link.txt"
+    try:
+        link.symlink_to(token_file)
+    except OSError:
+        pass
+    else:
+        assert remote_module._read_token_file(str(link)) == ""
+
+    # Without tampering the regular token file still reads normally.
+    assert remote_module._read_token_file(str(token_file)) == "tok-secret-value"
+
+
+def _current_user_sid() -> str:
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    advapi32.OpenProcessToken.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    advapi32.OpenProcessToken.restype = wintypes.BOOL
+    advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.GetTokenInformation.restype = wintypes.BOOL
+    advapi32.ConvertSidToStringSidW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+    token = wintypes.HANDLE()
+    assert advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token))
+    try:
+        needed = wintypes.DWORD(0)
+        advapi32.GetTokenInformation(token, 1, None, 0, ctypes.byref(needed))
+        assert needed.value > 0
+        buffer = ctypes.create_string_buffer(needed.value)
+        assert advapi32.GetTokenInformation(token, 1, buffer, needed.value, ctypes.byref(needed))
+        sid = ctypes.c_void_p.from_buffer(buffer).value
+        text = ctypes.c_void_p()
+        assert advapi32.ConvertSidToStringSidW(sid, ctypes.byref(text))
+        assert text.value
+        try:
+            return ctypes.wstring_at(text.value)
+        finally:
+            kernel32.LocalFree(text)
+    finally:
+        kernel32.CloseHandle(token)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows NTFS DACL inspection")
+def test_windows_feedback_dacl_protected_and_owner_only(tmp_path: Path) -> None:
+    path = tmp_path / "feedback.jsonl"
+    sink = JsonlFileFeedbackSink(path)
+    sink.write({"receipt_id": "rcpt_1", "category": "bug", "severity": "low"})
+
+    diagnostics = sink.security_diagnostics()
+    assert diagnostics["hardening"] == "windows_owner_only_dacl"
+    assert diagnostics["hardened"] is True
+    assert diagnostics["fallback_reason"] is None
+
+    sid = _current_user_sid()
+    sddl = feedback_module._windows_dacl_sddl(path)
+    assert sddl is not None
+    assert sddl.startswith("D:P")
+    flags = sddl[2 : sddl.index("(")]
+    assert "P" in flags
+    assert sddl[sddl.index("(") :] == f"(A;;FA;;;{sid})"
+    assert feedback_module._sddl_is_owner_only_protected(sddl, sid) is True
+    for foreign in (
+        ";SY)",
+        ";BA)",
+        ";BU)",
+        ";WD)",
+        ";AU)",
+        ";CO)",
+        "S-1-5-18",
+        "S-1-5-32",
+        "S-1-1-0",
+    ):
+        assert foreign not in sddl
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows NTFS DACL hardening")
+def test_windows_feedback_reports_failure_honestly(tmp_path: Path, monkeypatch) -> None:
+    def fail(_path):
+        return False, "Simulated failure"
+
+    monkeypatch.setattr(feedback_module, "_restrict_windows_acl", fail)
+    sink = JsonlFileFeedbackSink(tmp_path / "feedback.jsonl")
+    sink.write({"receipt_id": "rcpt_2", "category": "bug", "severity": "low"})
+    diagnostics = sink.security_diagnostics()
+    assert diagnostics["hardening"] == "inherited"
+    assert diagnostics["hardened"] is False
+    assert diagnostics["fallback_reason"] == "Simulated failure"

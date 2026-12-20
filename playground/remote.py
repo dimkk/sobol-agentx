@@ -38,11 +38,48 @@ class BackendUnavailable(Exception):
 
 
 _MAX_TOKEN_BYTES = 4096
+_FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+
+def _is_link_or_reparse(info) -> bool:
+    """Detect POSIX symlinks and Windows symlinks/reparse points in a stat result."""
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    return bool(getattr(info, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _safe_token_path(path: str) -> bool:
+    """Fail closed on symlinks or Windows reparse points in target or parents."""
+    if os.path.islink(path):
+        return False
+    try:
+        target = os.lstat(path)
+    except OSError:
+        return False
+    if _is_link_or_reparse(target) or not stat.S_ISREG(target.st_mode):
+        return False
+    # On Windows os.O_NOFOLLOW is 0, so junctions/reparse points in ancestor
+    # directories could redirect the open as well. Reject them explicitly.
+    current = os.path.abspath(path)
+    while True:
+        parent = os.path.dirname(current)
+        if not parent or parent == current:
+            break
+        try:
+            parent_info = os.lstat(parent)
+        except OSError:
+            return False
+        if _is_link_or_reparse(parent_info) or not stat.S_ISDIR(parent_info.st_mode):
+            return False
+        current = parent
+    return True
 
 
 def _read_token_file(path):
     """Read a bearer token from a regular, non-symlink, bounded-size file."""
     if not isinstance(path, str) or not path.strip():
+        return ""
+    if not _safe_token_path(path):
         return ""
     try:
         flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -51,7 +88,11 @@ def _read_token_file(path):
         return ""
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_TOKEN_BYTES:
+        if (
+            _is_link_or_reparse(info)
+            or not stat.S_ISREG(info.st_mode)
+            or info.st_size > _MAX_TOKEN_BYTES
+        ):
             return ""
         raw = os.read(fd, _MAX_TOKEN_BYTES + 1)
     except OSError:
