@@ -5,8 +5,12 @@ import os
 import re
 from http.client import HTTPException
 
-from examples.adapters.backends import loopback_origin, strict_json
+from sobol_agentx import capability_is_read_only, feedback_tool_name
 from sobol_agentx.mcp.protocol import TOOL_REPORT_FEEDBACK
+
+from ._http import loopback_origin, strict_json
+
+DEFAULT_TOKEN_ENV = "AGENTX_LIVE_CONTROL_TOKEN"
 
 NATIVE = "LIVE_NATIVE_AGENTX"
 PROMPT_FIELDS = ("onboarding_prompts", "entry_prompts", "standalone_agent_profile")
@@ -46,7 +50,7 @@ class RemoteAgentXMcpClient:
         self,
         base_url,
         *,
-        token_env="SHADOWPACER_CONTROL_TOKEN",
+        token_env=DEFAULT_TOKEN_ENV,
         route_prefix="/v1/agentx/",
         product_id=None,
         display_name=None,
@@ -166,6 +170,10 @@ class RemoteAgentXMcpClient:
                 )
             ):
                 raise BackendUnavailable
+            for cap in contract["capabilities"]:
+                capability_is_read_only(cap)
+            if contract.get("feedback"):
+                feedback_tool_name(contract["feedback"], TOOL_REPORT_FEEDBACK)
             stories = []
             for row in rows:
                 story = details.get(row["id"], {}) | row
@@ -175,7 +183,7 @@ class RemoteAgentXMcpClient:
             if isinstance(listing, dict) and listing.get("provenance") == "DEGRADED_UNKNOWN":
                 contract["provenance"] = "DEGRADED_UNKNOWN"
             return contract | {"scenarios": stories}
-        except (KeyError, TypeError):
+        except (KeyError, TypeError, ValueError):
             raise BackendUnavailable from None
 
     def call_tool(self, name, arguments=None):

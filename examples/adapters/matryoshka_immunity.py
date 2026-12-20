@@ -221,8 +221,15 @@ def matryoshka_check_guard(
     exact_revision=None,
     signed_owner_authority=None,
     stand_only=None,
+    *,
+    server_auth_context: Mapping[str, Any] | None = None,
 ) -> GuardVerdict:
-    """Evaluate supplied facts only. Never verify signatures or grant live authority here."""
+    """Evaluate supplied facts only. Server-verified auth overrides caller flags."""
+    if server_auth_context is not None:
+        authenticated = server_auth_context.get("authenticated") is True
+        signature_valid = server_auth_context.get("signature_valid") is True
+        if "revoked" in server_auth_context:
+            revoked = server_auth_context.get("revoked") is True
     if stop:
         return _decision("DENY", "GLOBAL_STOP", next_step="record_refusal")
     if hold and check in ("order", "admission", "immunity"):
@@ -584,7 +591,7 @@ def enforce_pre_action(
     context: Mapping[str, Any],
     *,
     audit_sink: Callable[[dict], Any] | None = None,
-    require_ssot: bool = False,
+    require_ssot: bool = True,
 ) -> dict[str, Any]:
     """Evaluate host evidence and audit the final decision before any effect."""
     action_ref = target_ref = None
@@ -642,7 +649,7 @@ def enforce_pre_action(
 
 class MatryoshkaPreActionGate:
     def __init__(
-        self, audit_sink: Callable[[dict], Any] | None = None, *, require_ssot: bool = False
+        self, audit_sink: Callable[[dict], Any] | None = None, *, require_ssot: bool = True
     ):
         self.audit_sink = audit_sink
         self.require_ssot = require_ssot

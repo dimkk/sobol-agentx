@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-conformance:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install package with dev extras
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,graphql]"
+
+      - name: Check UTF-8, LF line endings, and English-only hygiene
+        run: |
+          python -c "
+          import re
+          from pathlib import Path
+          from tests.scan_helpers import check_hygiene, iter_tracked_files, scan_public_safe
+          issues = check_hygiene()
+          assert not issues, issues[:20]
+          hits = scan_public_safe()
+          assert not hits, hits[:20]
+          cyr = re.compile(r'[\u0400-\u04FF]')
+          for p in iter_tracked_files():
+              if p.suffix.lower() in {'.py', '.json', '.yml', '.yaml', '.toml', '.md', '.html'}:
+                  if p.name == 'scan_helpers.py':
+                      continue
+                  text = p.read_text(encoding='utf-8')
+                  if p.suffix.lower() in {'.py', '.json', '.yml', '.yaml', '.toml'}:
+                      assert not cyr.search(text), f'Unexpected non-English text in {p}'
+          print('Hygiene and public-safety checks passed')
+          "
+
+      - name: Run full pytest suite (including schema conformance)
+        run: python -m pytest -v
+
+      - name: Run ruff lint
+        run: python -m ruff check src examples tests playground

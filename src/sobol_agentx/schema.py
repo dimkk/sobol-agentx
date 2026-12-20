@@ -10,10 +10,11 @@ from pathlib import Path
 from typing import Any
 
 from ._validation import violations
-from .canon import json_pointer_from_path
+from .canon import canonical_json_bytes, json_pointer_from_path
 from .errors import ErrorEnvelope, ErrorItem, ProblemDetail, sanitize_code
 
 SCHEMA_NAMES: tuple[str, ...] = (
+    "agentx-contract.v2",
     "capability-index",
     "elicitation-request",
     "error-envelope",
@@ -21,6 +22,8 @@ SCHEMA_NAMES: tuple[str, ...] = (
     "telemetry-event",
     "tool-metadata",
 )
+
+CAPABILITY_INDEX_MAX_BYTES = 2048
 
 _SCHEMA_SUFFIX = ".schema.json"
 _URN_PREFIX = "urn:agentx:schema:"
@@ -77,7 +80,9 @@ def _normalize_schema_name(name: str) -> str:
     raw = str(name).strip()
     if raw.startswith(_URN_PREFIX):
         parts = raw.split(":")
-        if len(parts) >= 4:
+        if len(parts) >= 5 and parts[3] == "agentx-contract" and parts[4] == "2":
+            raw = "agentx-contract.v2"
+        elif len(parts) >= 4:
             raw = parts[3]
     if raw.endswith(_SCHEMA_SUFFIX):
         raw = raw[: -len(_SCHEMA_SUFFIX)]
@@ -107,7 +112,7 @@ def _bundled_schema_paths(base: str) -> list[Any]:
 
 
 def load_bundled_schema(name: str) -> dict[str, Any]:
-    """Load one of the six canonical AgentX JSON Schemas by name or URN."""
+    """Load one of the canonical AgentX JSON Schemas by name or URN."""
     base = _normalize_schema_name(name)
     if base in _SCHEMA_CACHE:
         return json.loads(json.dumps(_SCHEMA_CACHE[base]))
@@ -219,6 +224,78 @@ def validate_document(
 def is_valid(instance: Any, schema: str | Mapping[str, Any]) -> bool:
     """Return True when the document produces zero schema errors."""
     return not validate_document(instance, schema).errors
+
+
+def validate_capability_index_bytes(
+    document: Mapping[str, Any],
+    *,
+    max_bytes: int = CAPABILITY_INDEX_MAX_BYTES,
+) -> bytes:
+    """Validate a capability index and enforce its canonical compact LF UTF-8 byte budget."""
+    envelope = validate_document(document, "capability-index")
+    if envelope.errors:
+        details = "; ".join(f"{item.field_path or '/'}: {item.message}" for item in envelope.errors)
+        raise ValueError(f"Invalid capability index: {details}")
+    encoded = canonical_json_bytes(document)
+    if b"\r" in encoded:
+        raise ValueError("Capability index encoding must use LF newlines only (no CR/CRLF)")
+    if len(encoded) > max_bytes:
+        raise ValueError(
+            f"Capability index canonical UTF-8 size {len(encoded)} exceeds limit {max_bytes} bytes"
+        )
+    return encoded
+
+
+def capability_is_read_only(capability: Mapping[str, Any]) -> bool:
+    """Resolve canonical read-only semantics without allowing contradictory flags."""
+    has_mut = "mutability" in capability and capability["mutability"] is not None
+    has_ro = "read_only" in capability and capability["read_only"] is not None
+    if has_mut and has_ro:
+        mut = capability["mutability"]
+        ro = capability["read_only"]
+        if mut not in ("read_only", "mutating") or type(ro) is not bool:
+            raise ValueError("Invalid mutability or read_only field")
+        if (mut == "read_only") != ro:
+            raise ValueError(
+                f"Contradictory capability flags: mutability={mut!r} vs read_only={ro!r}"
+            )
+        return ro
+    if has_mut:
+        mut = capability["mutability"]
+        if mut not in ("read_only", "mutating"):
+            raise ValueError(f"Invalid mutability value: {mut!r}")
+        return mut == "read_only"
+    if has_ro:
+        ro = capability["read_only"]
+        if type(ro) is not bool:
+            raise ValueError(f"Invalid read_only value: {ro!r}")
+        return ro
+    return False
+
+
+def feedback_tool_name(feedback: Mapping[str, Any], default: str | None = None) -> str | None:
+    """Resolve canonical feedback tool_name without allowing contradictory action alias."""
+    has_tool = "tool_name" in feedback and feedback["tool_name"] is not None
+    has_action = "action" in feedback and feedback["action"] is not None
+    if has_tool and has_action:
+        tool = feedback["tool_name"]
+        action = feedback["action"]
+        if not isinstance(tool, str) or not isinstance(action, str) or tool != action:
+            raise ValueError(
+                f"Contradictory feedback tool fields: tool_name={tool!r} vs action={action!r}"
+            )
+        return tool
+    if has_tool:
+        tool = feedback["tool_name"]
+        if not isinstance(tool, str) or not tool:
+            raise ValueError(f"Invalid feedback tool_name: {tool!r}")
+        return tool
+    if has_action:
+        action = feedback["action"]
+        if not isinstance(action, str) or not action:
+            raise ValueError(f"Invalid feedback action: {action!r}")
+        return action
+    return default
 
 
 def validation_problem_from_envelope(

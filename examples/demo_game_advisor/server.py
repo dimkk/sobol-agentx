@@ -165,6 +165,7 @@ def build_app(feedback_path: str | os.PathLike[str] | None = None, *, sandbox: b
             handler=_economy_snapshot,
             kind="query",
             mutating=False,
+            public_read_only=True,
             idempotency="idempotent",
             risk_class="low",
             required_flags=["live_economy_feed"],

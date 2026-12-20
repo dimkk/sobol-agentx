@@ -203,6 +203,7 @@ def test_headers_and_partial_body_do_not_block_discovery():
                 sock.sendall(
                     (
                         f"POST {prefix}run HTTP/1.1\r\nHost: {host}\r\n"
+                        f"X-AgentX-Token: {server.session_token}\r\n"
                         "Content-Type: application/json\r\nContent-Length: 8\r\n\r\n{"
                     ).encode()
                 )
@@ -211,7 +212,10 @@ def test_headers_and_partial_body_do_not_block_discovery():
                 reset = Request(
                     f"http://{host}{prefix}reset",
                     data=b"{}",
-                    headers={"Content-Type": "application/json"},
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-AgentX-Token": server.session_token,
+                    },
                 )
                 with urlopen(reset, timeout=3) as response:
                     assert json.load(response)["reset"]

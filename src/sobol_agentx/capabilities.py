@@ -164,9 +164,15 @@ class AuthPolicy:
             if flag not in caller.feature_flags:
                 return PolicyDecision(False, f"feature_flag_disabled:{flag}")
         permission = capability.permission
-        if permission and permission not in caller.permissions and "*" not in caller.permissions:
-            return PolicyDecision(False, f"missing_permission:{permission}")
-        return PolicyDecision(True, None)
+        if permission is not None and permission.strip():
+            if permission not in caller.permissions and "*" not in caller.permissions:
+                return PolicyDecision(False, f"missing_permission:{permission}")
+            return PolicyDecision(True, None)
+        if capability.mutating:
+            return PolicyDecision(False, "missing_permission_declaration")
+        if capability.public_read_only:
+            return PolicyDecision(True, None)
+        return PolicyDecision(False, "unscoped_capability_denied")
 
 
 @dataclass(slots=True)
@@ -184,6 +190,7 @@ class Capability:
     side_effects: list[str] | None = None
     requires_confirmation: bool = False
     permission: str | None = None
+    public_read_only: bool = False
     enabled: bool = True
     input_schema: dict[str, Any] | None = None
     output_schema: dict[str, Any] | None = None
@@ -204,6 +211,11 @@ class Capability:
         if self.kind not in KINDS:
             raise ValueError(f"Unsupported capability kind: {self.kind!r}")
         self.mutating = bool(self.mutating)
+        self.public_read_only = bool(self.public_read_only)
+        if self.public_read_only and self.mutating:
+            raise ValueError(
+                f"Mutating capability {self.name!r} cannot be marked public_read_only"
+            )
         if self.idempotency is None:
             self.idempotency = "idempotent" if not self.mutating else "non_idempotent"
         if self.idempotency not in IDEMPOTENCY_VALUES:

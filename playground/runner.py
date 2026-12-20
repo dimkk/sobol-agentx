@@ -3,7 +3,7 @@
 import json
 import re
 
-from sobol_agentx import InMemoryMcpClient, McpServer
+from sobol_agentx import InMemoryMcpClient, McpServer, capability_is_read_only
 
 from .discovery import TOOL_REPORT_FEEDBACK, Probe, discover
 from .remote import RemoteAgentXMcpClient
@@ -122,10 +122,10 @@ def run(target, scenario, view="agentx", example=0, counter=False, arguments=Non
         if tool not in names:
             raise ValueError("Tool not available")
         if native and view == "agentx":
-            if tool not in story["callable_tools"]:
+            if tool not in story.get("callable_tools", ()):
                 raise ValueError("Tool outside scenario")
             if tool != TOOL_REPORT_FEEDBACK and not any(
-                c["name"] == tool and c.get("read_only") is True for c in spec["capabilities"]
+                c["name"] == tool and capability_is_read_only(c) for c in spec["capabilities"]
             ):
                 raise ValueError("Live checks require a read-only tool")
         if counter and "caller" in seed and probe.app:
@@ -197,7 +197,7 @@ def run(target, scenario, view="agentx", example=0, counter=False, arguments=Non
     elif (
         spec["feedback"]
         and spec["feedback"]["enabled"]
-        and spec["feedback"].get("auto_report_on_run", True) is not False
+        and spec["feedback"].get("auto_report_on_run", False) is True
         and (
             not native
             or (story["status"] == "supported" and result.get("code") != "BACKEND_UNAVAILABLE")

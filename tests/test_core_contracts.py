@@ -330,6 +330,7 @@ def test_auth_policy_and_caller_resolution() -> None:
         name="flag_cap",
         intent="Flagged.",
         handler=lambda **kwargs: {},
+        public_read_only=True,
         required_flags=["live_feed"],
     )
     assert policy.authorize(reader, flag_cap).reason == "feature_flag_disabled:live_feed"
@@ -337,15 +338,18 @@ def test_auth_policy_and_caller_resolution() -> None:
         CallerContext(subject="r", roles=frozenset({"reader"}), permissions=frozenset({"catalog:read"}), feature_flags=frozenset({"live_feed"})),
         flag_cap,
     ).allowed is True
+    unscoped_cap = Capability(name="unscoped_cap", intent="Unscoped.", handler=lambda **kwargs: {})
+    assert policy.authorize(reader, unscoped_cap).allowed is False
+    assert policy.authorize(reader, unscoped_cap).reason == "unscoped_capability_denied"
 
 
 # ----------------------------------------------------------------------- scenarios
 def _scenario_fixtures():
     caps = CapabilityRegistry()
-    caps.register(Capability(name="read_cap", intent="Read.", handler=lambda **kwargs: {}))
+    caps.register(Capability(name="read_cap", intent="Read.", handler=lambda **kwargs: {}, public_read_only=True))
     caps.register(Capability(name="write_cap", intent="Write.", handler=lambda **kwargs: {}, mutating=True, permission="catalog:write"))
-    caps.register(Capability(name="off_cap", intent="Off.", handler=lambda **kwargs: {}, enabled=False))
-    caps.register(Capability(name="flag_cap", intent="Flagged.", handler=lambda **kwargs: {}, required_flags=["live_feed"]))
+    caps.register(Capability(name="off_cap", intent="Off.", handler=lambda **kwargs: {}, enabled=False, public_read_only=True))
+    caps.register(Capability(name="flag_cap", intent="Flagged.", handler=lambda **kwargs: {}, required_flags=["live_feed"], public_read_only=True))
     policy = AuthPolicy(role_permissions={"reader": frozenset({"catalog:read"}), "editor": frozenset({"catalog:read", "catalog:write"})})
     registry = ScenarioRegistry()
     registry.register(Scenario(id="supported_scn", title="Supported", human_value="Works.", capability_refs=["read_cap"], tags=["a"], examples=[ScenarioExample("ex", {"x": 1}, "works")], counterexamples=[ScenarioExample("cex", {"x": 2}, "fails")], acceptance_criteria=["Has coverage."]))

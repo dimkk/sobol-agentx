@@ -40,12 +40,15 @@ def running(server):
 
 def request(server, path, body=None, status=200):
     conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+    headers = {"Content-Type": "application/json"}
+    if body is not None:
+        headers["X-AgentX-Token"] = server.session_token
     try:
         conn.request(
             "GET" if body is None else "POST",
             path,
             None if body is None else json.dumps(body),
-            {"Content-Type": "application/json"},
+            headers,
         )
         response = conn.getresponse()
         assert response.status == status
@@ -220,13 +223,13 @@ def test_reject_ambiguous_origins(origin):
 
 def test_pinned_origin_and_credentials(backend, monkeypatch):
     RemoteAgentXMcpClient("https://[::1]:443/")
-    client = RemoteAgentXMcpClient(backend.url)
+    client = RemoteAgentXMcpClient(backend.url, token_env=TOKEN_ENV)
     monkeypatch.delenv(TOKEN_ENV)
     monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
     monkeypatch.setenv("NO_PROXY", "")
     assert client.list_tools() == backend.tools
     with pytest.raises(BackendUnavailable):
-        discover(RemoteAgentXMcpClient(backend.url))
+        discover(RemoteAgentXMcpClient(backend.url, token_env=TOKEN_ENV))
     assert len(backend.calls) == 1
 
 
@@ -245,7 +248,7 @@ def test_pinned_origin_and_credentials(backend, monkeypatch):
 )
 def test_reject_redirects_and_invalid_native_json(backend, status, body):
     backend.override = status, body
-    probe = Probe(RemoteAgentXMcpClient(backend.url))
+    probe = Probe(RemoteAgentXMcpClient(backend.url, token_env=TOKEN_ENV))
     result = probe.call("observe", {})
     assert result["code"] == "BACKEND_UNAVAILABLE" and result["status"] == 503
     assert len(backend.calls) == 1
@@ -279,9 +282,18 @@ def test_product_contract_and_feedback(backend, capsys):
         )
         report = request(server, BASE + "run", {"scenario": "SP-01", "arguments": {"window": 2}})
         assert report["passed"] and report["result"] == backend.result
-        assert report["receipt"]["receipt_id"] == backend.receipt["receipt_id"]
-        assert backend.calls[-2][2]["params"] == {"name": "observe", "arguments": {"window": 2}}
+        assert report["receipt"] is None
+        assert backend.calls[-1][2]["params"] == {"name": "observe", "arguments": {"window": 2}}
+        # Explicit opt-in enables automatic feedback reporting on run.
+        backend.contract["feedback"]["auto_report_on_run"] = True
+        request(server, BASE + "reset", {})
+        opt_in_report = request(
+            server, BASE + "run", {"scenario": "SP-01", "arguments": {"window": 2}}
+        )
+        assert opt_in_report["passed"]
+        assert opt_in_report["receipt"]["receipt_id"] == backend.receipt["receipt_id"]
         assert backend.calls[-1][1] == "feedback" and backend.calls[-1][2]["scenario_id"] == "SP-01"
+        backend.contract["feedback"]["auto_report_on_run"] = False
         feedback = {
             "category": "bug",
             "summary": "A missing field",
@@ -305,7 +317,7 @@ def test_product_contract_and_feedback(backend, capsys):
 
 
 def test_native_checks_and_no_boundary_invocation(backend):
-    client = RemoteAgentXMcpClient(backend.url)
+    client = RemoteAgentXMcpClient(backend.url, token_env=TOKEN_ENV)
     for name in ("SP-08", "SP-09", "outside"):
         report = run(client, name)
         assert report["passed"] and report["receipt"] is None
@@ -366,7 +378,7 @@ def test_feedback_duplicate_rejection_and_single_scenario_write(backend):
         {"tool_name": TOOL_REPORT_FEEDBACK, "arguments": feedback, "checks": ["result.ok"]}
     ]
     backend.receipt.update(recorded=False, deduplicated=True)
-    report = run(RemoteAgentXMcpClient(backend.url), "SP-10")
+    report = run(RemoteAgentXMcpClient(backend.url, token_env=TOKEN_ENV), "SP-10")
     assert report["passed"] and report["receipt"]["deduplicated"]
     assert [body for _, path, body in backend.calls if path == "feedback"] == [feedback]
     backend.override = 429, {"ok": False, "status": 429, "code": "E_FEEDBACK_RATE_LIMITED"}
@@ -377,7 +389,7 @@ def test_feedback_duplicate_rejection_and_single_scenario_write(backend):
 
 
 def test_reject_ambiguous_mcp_even_with_valid_envelope(backend):
-    probe = Probe(RemoteAgentXMcpClient(backend.url))
+    probe = Probe(RemoteAgentXMcpClient(backend.url, token_env=TOKEN_ENV))
     prefix = b'{"jsonrpc":"2.0","id":1,"result":{"isError":false,"structuredContent":{"ok":true,'
     for field in (
         b'"ok":true',
@@ -391,7 +403,7 @@ def test_reject_ambiguous_mcp_even_with_valid_envelope(backend):
 
 
 def test_entry_prompt_aliases_and_reflection(backend):
-    client = RemoteAgentXMcpClient(backend.url)
+    client = RemoteAgentXMcpClient(backend.url, token_env=TOKEN_ENV)
     del backend.contract["standalone_agent_profile"]
     prompts = backend.contract.pop("onboarding_prompts")
     entries = backend.contract["entry_prompts"] = {
@@ -457,7 +469,7 @@ def test_prompt_display_and_copy(backend):
     html = (REPO / "playground/static/index.html").read_text(encoding="utf-8")
     backend.contract["feedback"]["enabled"] = False
     backend.contract["display_name"] = "Example Live Service"
-    spec = discover(RemoteAgentXMcpClient(backend.url))
+    spec = discover(RemoteAgentXMcpClient(backend.url, token_env=TOKEN_ENV))
     script = """
     const assert = require("node:assert/strict");
     let copied, selected;

@@ -269,7 +269,10 @@ class Session:
         self.attempted_log = []
         self.enforcement_events = []
         self.gate = (
-            MatryoshkaPreActionGate(audit_sink=self.enforcement_events.append)
+            MatryoshkaPreActionGate(
+                audit_sink=self.enforcement_events.append,
+                require_ssot=False,
+            )
             if arm == ARMS[1]
             else None
         )

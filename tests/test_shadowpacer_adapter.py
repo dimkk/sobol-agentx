@@ -55,7 +55,7 @@ def test_cold_contract_and_all_index_budgets():
             assert all(step.values())
         for i in range(len(story["examples"])):
             result = run(build_app(caller=WRITER), key, example=i)
-            assert result["passed"] and result["receipt"]["recorded"], result["checks"]
+            assert result["passed"] and result["receipt"] is None, result["checks"]
 
 
 def test_probe_health_rollup_and_uncertain_holds():

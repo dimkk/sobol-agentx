@@ -14,10 +14,15 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
-from examples.adapters.backends import strict_json
-
+from ._http import strict_json
 from .discovery import ROOT, SANDBOX, TOOL_REPORT_FEEDBACK, Probe, discover, factories
-from .remote import NATIVE, UNAVAILABLE, BackendUnavailable, RemoteAgentXMcpClient
+from .remote import (
+    DEFAULT_TOKEN_ENV,
+    NATIVE,
+    UNAVAILABLE,
+    BackendUnavailable,
+    RemoteAgentXMcpClient,
+)
 from .runner import run
 
 
@@ -41,7 +46,7 @@ def products(registry):
 class LiveProductSpec:
     id: str
     url: str
-    token_env: str = "SHADOWPACER_CONTROL_TOKEN"
+    token_env: str = DEFAULT_TOKEN_ENV
     display_name: str | None = None
     route_prefix: str = "/v1/agentx/"
 
@@ -57,7 +62,7 @@ def parse_live_product_arg(raw):
     url = url.strip()
     if not re.fullmatch(r"[a-z][a-z0-9_-]*", product_id) or not url:
         raise ValueError(f"Invalid live product id or url: {parts[0]}")
-    token_env = "SHADOWPACER_CONTROL_TOKEN"
+    token_env = DEFAULT_TOKEN_ENV
     display_name = None
     route_prefix = "/v1/agentx/"
     for item in parts[1:]:
@@ -96,7 +101,7 @@ def _spec_from_mapping(item):
         or not url.strip()
     ):
         raise ValueError("Live product entry requires valid id and url")
-    token_env = item.get("token_env", "SHADOWPACER_CONTROL_TOKEN")
+    token_env = item.get("token_env", DEFAULT_TOKEN_ENV)
     display_name = item.get("display_name", item.get("name"))
     route_prefix = item.get("route_prefix", "/v1/agentx/")
     if display_name is not None and not isinstance(display_name, str):
@@ -193,7 +198,13 @@ class Handler(BaseHTTPRequestHandler):
         registry = self.server.registry
         get = self.command == "GET"
         if get and path == "/":
-            return self.send(self.server.html)
+            page = self.server.html.replace(
+                b'<meta name="agentx-session-token" content="" />',
+                (
+                    f'<meta name="agentx-session-token" content="{self.server.session_token}" />'
+                ).encode("ascii"),
+            )
+            return self.send(page)
         if get and path == "/api/products":
             return self.send(products(registry))
         if get and path == "/api/s0/results":
@@ -220,6 +231,14 @@ class Handler(BaseHTTPRequestHandler):
                 response = self.server.discovery[key]
             return self.send(response)
 
+        if not get:
+            supplied = self.headers.get("X-AgentX-Token", "")
+            if not supplied:
+                auth_header = self.headers.get("Authorization", "")
+                if auth_header.startswith("Bearer "):
+                    supplied = auth_header[7:].strip()
+            if not supplied or not secrets.compare_digest(supplied, self.server.session_token):
+                return self.send({"error": "Valid session token required"}, 401)
         length = int(self.headers.get("Content-Length", 0))
         if not 0 < length <= 65536 or self.headers.get_content_type() != "application/json":
             return self.send({"error": "Expected a JSON body up to 64 KiB"}, 400)
@@ -284,7 +303,14 @@ class _SandboxHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
 
-def serve(host="127.0.0.1", port=18445, registry=None, shadowpacer_url=None, live_products=None):
+def serve(
+    host="127.0.0.1",
+    port=18445,
+    registry=None,
+    shadowpacer_url=None,
+    live_products=None,
+    api_token=None,
+):
     if host not in {"127.0.0.1", "localhost"}:
         raise ValueError("Loopback only")
     registry = factories() if registry is None else dict(registry)
@@ -316,6 +342,10 @@ def serve(host="127.0.0.1", port=18445, registry=None, shadowpacer_url=None, liv
     server.discovery_locks = {key: threading.Lock() for key in server.registry}
     server.sessions = OrderedDict()
     server.lock = threading.Lock()
+    token = api_token or os.environ.get("AGENTX_EXPLORER_TOKEN") or secrets.token_urlsafe(32)
+    if not isinstance(token, str) or not re.fullmatch(r"[!-~]{16,256}", token):
+        raise ValueError("Invalid Explorer session token")
+    server.session_token = token
     return server
 
 

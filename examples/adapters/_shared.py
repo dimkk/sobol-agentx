@@ -11,6 +11,7 @@ def expose(
         value,
         handler,
         permission=permission,
+        public_read_only=(driver is None and permission is None),
         mutating=driver is not None,
         kind="apply" if driver else "query",
         input_schema={

@@ -2,6 +2,7 @@
 <html lang="en" data-replay="no">
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="agentx-session-token" content="" />
   <title>AgentX Explorer</title>
   <style>
     :root {
@@ -817,12 +818,16 @@
     const native = () =>
       $("product").selectedOptions?.[0]?.dataset?.mode === "LIVE_NATIVE_AGENTX";
     async function api(url, body) {
+      const token =
+        document.querySelector?.('meta[name="agentx-session-token"]')?.content || "";
+      const headers = { "Content-Type": "application/json" };
+      if (token) headers["X-AgentX-Token"] = token;
       const res = await fetch(
         url,
         body
           ? {
               method: "POST",
-              headers: { "Content-Type": "application/json" },
+              headers,
               body: JSON.stringify(body),
             }
           : {},

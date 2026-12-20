@@ -60,7 +60,7 @@ def test_products_and_discovery(tmp_path, monkeypatch):
         "from sobol_agentx import AgentXApp,Capability\n"
         "def build_app():\n"
         '    app=AgentXApp(name="sixth",version="1",summary="Count")\n'
-        '    app.register_capability(Capability("count","Return seven",lambda:7))\n'
+        '    app.register_capability(Capability("count","Return seven",lambda:7,public_read_only=True))\n'
         "    return app\n",
         encoding="utf-8",
     )
@@ -83,7 +83,7 @@ def test_products_and_discovery(tmp_path, monkeypatch):
                 for i in range(len(story["counterexamples" if counter else "examples"])):
                     report = run(make(), story["id"], counter=counter, example=i)
                     assert report["passed"], report["checks"]
-                    assert report["receipt"]["recorded"]
+                    assert report["receipt"] is None
                     assert all(
                         "response" in s and s["duration_ms"] >= 0 and s["token_proxy"] > 0
                         for s in report["trace"]
@@ -145,12 +145,11 @@ def test_trace_and_stand():
     game = registry["demo_game_advisor"]()
     assert discover(game)["graphql"]["queryFields"]
     trace = run(game, "item_lookup")["trace"]
-    assert [s["name"] for s in trace[-5:]] == [
+    assert [s["name"] for s in trace[-4:]] == [
         "graphql_introspect",
         "graphql_search",
         "graphql_validate",
         "graphql_execute",
-        "agentx_report_feedback",
     ]
     problem = run(game, "item_lookup", counter=True)["result"]
     assert problem["status"] == 422 and problem["recovery_hints"]
@@ -176,10 +175,13 @@ def test_loopback_and_reset():
                 opener = build_opener(HTTPCookieProcessor(CookieJar()))
 
                 def request(url, data=None):
+                    headers = {"Content-Type": "application/json"}
+                    if data is not None:
+                        headers["X-AgentX-Token"] = server.session_token
                     req = Request(
                         f"http://127.0.0.1:{server.server_port}" + url,
                         data=json.dumps(data).encode() if data is not None else None,
-                        headers={"Content-Type": "application/json"},
+                        headers=headers,
                     )
                     with opener.open(req, timeout=5) as res:
                         return json.load(res) if url != "/" else res.read()

@@ -321,12 +321,19 @@ class McpServer:
         ):
             raise ValueError("Invalid feedback limits or permission")
         self.max_feedback_bytes = max_feedback_bytes
+        self.feedback_permission = feedback_permission
         self.feedback_capability = Capability(
             TOOL_REPORT_FEEDBACK,
             "Report feedback",
             app.feedback_router.report,
             permission=feedback_permission,
+            public_read_only=False,
         )
+
+    def _feedback_allowed(self, caller: CallerContext) -> bool:
+        if self.feedback_permission is None:
+            return True
+        return self.app.policy.authorize(caller, self.feedback_capability, {}).allowed
 
     def _trusted_caller(self) -> CallerContext:
         # A transport may bind an authenticated principal via a context variable.
@@ -466,7 +473,7 @@ class McpServer:
                 }
             if (
                 tool["name"] != TOOL_REPORT_FEEDBACK
-                or self.app.policy.authorize(caller, self.feedback_capability, {}).allowed
+                or self._feedback_allowed(caller)
             ):
                 tools.append(tool)
         tools.sort(key=lambda item: str(item["name"]))
@@ -484,7 +491,7 @@ class McpServer:
         self, caller: CallerContext, *, include_unavailable: bool = True, tag: str | None = None
     ) -> dict[str, Any]:
         catalog = self.app.catalog(caller, include_unavailable=include_unavailable, tag=tag)
-        if not self.app.policy.authorize(caller, self.feedback_capability, {}).allowed:
+        if not self._feedback_allowed(caller):
             catalog["feedback"]["enabled"] = False
         return catalog
 
@@ -626,7 +633,8 @@ class McpServer:
             detail = app.scenarios.detail(scenario_id, app.capabilities, app.policy, caller)
             return {"ok": True, **detail}
         if name == TOOL_REPORT_FEEDBACK:
-            self._authorize(self.feedback_capability, caller, arguments)
+            if not self._feedback_allowed(caller):
+                self._authorize(self.feedback_capability, caller, arguments)
             if len(canonical_json(arguments).encode("utf-8")) > self.max_feedback_bytes:
                 raise AgentXError(
                     make_problem(
@@ -694,7 +702,12 @@ class McpServer:
                             recovery_hints=["Product handler output does not match outputSchema."],
                         )
                     )
-            return {"ok": True, "capability": capability.name, "data": result}
+            return {
+                "ok": True,
+                "capability": capability.name,
+                "provenance": app.provenance,
+                "data": result,
+            }
         for phase in LIFECYCLE_PHASES:
             prefix = f"{phase}_"
             if not name.startswith(prefix):

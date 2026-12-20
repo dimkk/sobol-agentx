@@ -82,15 +82,20 @@ from .scenarios import (
     ScenarioStep,
 )
 from .schema import (
+    CAPABILITY_INDEX_MAX_BYTES,
     SCHEMA_NAMES,
+    capability_is_read_only,
+    feedback_tool_name,
     is_valid,
     load_bundled_schema,
+    validate_capability_index_bytes,
     validate_document,
 )
 
 __version__ = "0.1.0"
 
 __all__ = [
+    "CAPABILITY_INDEX_MAX_BYTES",
     "REDACTED",
     "SCHEMA_NAMES",
     "AgentXApp",
@@ -143,6 +148,8 @@ __all__ = [
     "canonical_json",
     "canonical_json_bytes",
     "canonical_json_sha256",
+    "capability_is_read_only",
+    "feedback_tool_name",
     "is_valid",
     "json_pointer",
     "json_pointer_from_path",
@@ -155,6 +162,7 @@ __all__ = [
     "redact_value",
     "result_structured",
     "sha256_text",
+    "validate_capability_index_bytes",
     "validate_document",
     "validation_problem",
     "VerifyCheck",

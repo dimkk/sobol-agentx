@@ -79,7 +79,7 @@
     }
   },
   "title": "AgentX Capability Index",
-  "description": "Accepts compact v1 and product-aware v2 documents. Deterministic capability index (target serialized size at most 2048 bytes) for surfaces without native lazy tool search.",
+  "description": "Accepts compact v1 and product-aware v2 documents. Deterministic capability index whose canonical compact LF UTF-8 encoding must be at most 2048 bytes for surfaces without native lazy tool search.",
   "type": "object",
   "additionalProperties": false,
   "required": ["version", "product", "surface", "capabilities", "truncated", "total"],

@@ -55,6 +55,7 @@ def build_app():
             "review_checks",
             "Decide release readiness from the number of failed checks.",
             evaluate,
+            public_read_only=True,
             input_schema=schema,
             output_schema={
                 "type": "object",

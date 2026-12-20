@@ -27,7 +27,13 @@ def product(name, summary, *, value, verification, policies):
 
 def tool(app, handler, **properties):
     app.register_capability(
-        Capability(handler.__name__, handler.__doc__, handler, input_schema=schema(properties))
+        Capability(
+            handler.__name__,
+            handler.__doc__,
+            handler,
+            public_read_only=True,
+            input_schema=schema(properties),
+        )
     )
 
 

@@ -136,6 +136,7 @@ def test_ac1_clean_wheel_install_and_demo_smoke(tmp_path: Path) -> None:
     assert "sobol_agentx/py.typed" in names
     assert "sobol_agentx/app.py" in names
     for schema_name in (
+        "agentx-contract.v2",
         "capability-index",
         "elicitation-request",
         "error-envelope",

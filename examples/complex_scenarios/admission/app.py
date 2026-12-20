@@ -146,6 +146,8 @@ class Change:
 
 
 def build_app():
+    from sobol_agentx import CallerContext
+
     app = product(
         PRODUCT_ID,
         "Isolated exam and regression guard lifecycle.",
@@ -175,6 +177,11 @@ def build_app():
         tool(app, handler)
     tool(app, s.verify_receipt, receipt=TEXT)
     drivers = {}
+    app.default_caller = CallerContext(
+        subject="sandbox",
+        roles=frozenset({"maintainer"}),
+        permissions=frozenset({"admission:write"}),
+    )
     for name, intent, fields in [
         ("isolated_exam", "Run an isolated sandbox exam and obtain the examiner receipt.", {}),
         (
@@ -190,6 +197,7 @@ def build_app():
                 intent,
                 lambda **kw: None,
                 mutating=True,
+                permission="admission:write",
                 kind="apply",
                 input_schema=schema(fields),
             )

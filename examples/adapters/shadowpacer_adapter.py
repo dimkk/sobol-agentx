@@ -429,6 +429,7 @@ def build_app(*, caller=None, backend: ShadowPacerBackend | None = None):
                 intent,
                 fn,
                 mutating=bool(permission),
+                public_read_only=not permission,
                 kind="apply" if permission else "query",
                 permission=permission,
                 input_schema={
