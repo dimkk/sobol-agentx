@@ -11,7 +11,7 @@ from .capabilities import AuthPolicy, CallerContext, CapabilityRegistry
 ScenarioStatus = Literal["supported", "gated", "unsupported"]
 SCENARIO_STATUSES: frozenset[str] = frozenset({"supported", "gated", "unsupported"})
 SCENARIO_ID_PATTERN = r"^[A-Za-z][A-Za-z0-9_-]{0,47}$"
-SCENARIO_ID_RE = re.compile(SCENARIO_ID_PATTERN)
+SCENARIO_ID_RE = re.compile(r"\A[A-Za-z][A-Za-z0-9_-]{0,47}\Z")
 CAPABILITY_REF_RE = re.compile(r"^[a-z][a-z0-9_]{1,47}$")
 
 

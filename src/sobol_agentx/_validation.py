@@ -44,13 +44,28 @@ _POINTER = "^(/(?:[^~]|~[01])*)*$"
 _STATUS = "^([a-z][a-z0-9_-]{0,31}|not_supported)$"
 
 
+def _ecma_end_anchor(pattern: str) -> str:
+    """Translate a trailing unescaped ``$`` to Python's strict end-of-string anchor.
+
+    ECMA-262 ``$`` only matches at the end of the input, while Python's ``$``
+    also matches immediately before a trailing newline. Use ``\\Z`` so
+    Python validation rejects values such as ``"SP-01\\n"``.
+    """
+    if not pattern.endswith("$"):
+        return pattern
+    backslashes = len(pattern[:-1]) - len(pattern[:-1].rstrip("\\"))
+    if backslashes % 2 == 0:
+        return pattern[:-1] + r"\Z"
+    return pattern
+
+
 def safe_pattern(pattern: Any) -> str | None:
     if not isinstance(pattern, str) or len(pattern) > 256:
         return None
     if pattern == _POINTER:
-        return r"^(?:/(?:[^~]|~[01])*)?$"
+        return _ecma_end_anchor(r"^(?:/(?:[^~]|~[01])*)?$")
     if pattern == _STATUS:
-        return "^[a-z][a-z0-9_-]{0,31}$"
+        return _ecma_end_anchor("^[a-z][a-z0-9_-]{0,31}$")
     if any(c in pattern for c in "()|") or re.search(r"\\[0-9]", pattern):
         return None
     counts = re.findall(r"\{(\d{1,4})(?:,(\d{1,4}))?\}", pattern)
@@ -66,7 +81,7 @@ def safe_pattern(pattern: Any) -> str | None:
         re.compile(pattern)
     except re.error:
         return None
-    return pattern
+    return _ecma_end_anchor(pattern)
 
 
 def supported(rule: Any, depth: int = 0) -> bool:

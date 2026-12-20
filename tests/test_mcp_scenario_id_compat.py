@@ -18,6 +18,7 @@ from sobol_agentx.mcp.server import TOOL_REPORT_FEEDBACK_SCHEMA, TOOL_SCENARIO_D
 from sobol_agentx.scenarios import SCENARIO_ID_PATTERN
 
 CANONICAL_IDS = ("SP-01", "SP-16", "S1", "S01", "s_lower_1", "A" * 48)
+TRAILING_NEWLINE_IDS = ("SP-01\n", "A" * 48 + "\n")
 INVALID_IDS = (
     "../etc",
     "SP/01",
@@ -28,6 +29,7 @@ INVALID_IDS = (
     "SP\t01",
     "SP\x0001",
     "SP\u00e901",
+    *TRAILING_NEWLINE_IDS,
 )
 
 
@@ -98,6 +100,35 @@ def test_mcp_scenario_tools_reject_invalid_ids(scenario_id: str) -> None:
     assert feedback["isError"] is True
     feedback_payload = result_structured(feedback)
     assert feedback_payload.get("ok") is not True
+    assert feedback_payload["status"] == 422
+    assert feedback_payload["code"] == "E_VALIDATION_FAILED"
+    assert feedback_payload["errors"][0]["code"] == "E_FIELD_PATTERN"
+
+
+@pytest.mark.parametrize("scenario_id", TRAILING_NEWLINE_IDS)
+def test_trailing_newline_ids_rejected_at_every_boundary(scenario_id: str) -> None:
+    with pytest.raises(ValueError, match="Scenario id must match"):
+        Scenario(id=scenario_id, title="Invalid identifier", human_value="Check.")
+
+    client = _client()
+    detail = client.call_tool("agentx_scenario_detail", {"scenario_id": scenario_id})
+    assert detail["isError"] is True
+    detail_payload = result_structured(detail)
+    assert detail_payload["status"] == 422
+    assert detail_payload["code"] == "E_VALIDATION_FAILED"
+    assert detail_payload["errors"][0]["code"] == "E_FIELD_PATTERN"
+
+    feedback = client.call_tool(
+        "agentx_report_feedback",
+        {
+            "category": "bug",
+            "severity": "low",
+            "summary": "Scenario identifier compatibility check.",
+            "scenario_id": scenario_id,
+        },
+    )
+    assert feedback["isError"] is True
+    feedback_payload = result_structured(feedback)
     assert feedback_payload["status"] == 422
     assert feedback_payload["code"] == "E_VALIDATION_FAILED"
     assert feedback_payload["errors"][0]["code"] == "E_FIELD_PATTERN"
