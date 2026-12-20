@@ -533,3 +533,80 @@ def test_verification_hierarchy_primary_user_goal_and_secondary_metrics():
     bad_empty = json.loads(json.dumps(contract))
     bad_empty["verification"]["user_goal_criteria"] = []
     assert validate_document(bad_empty, "agentx-contract.v2").errors
+
+
+def test_verification_evidence_receipts_and_scenario_attestations():
+    validator = _canonical_v2_validator()
+    contract = _build_sdk_live_app().contract_summary()
+    contract["verification"]["evidence_receipts"] = [
+        {
+            "receipt_id": "rcpt_paired_001",
+            "evidence_class": "live_paired_eval",
+            "user_goal_attainment": {
+                "status": "PASSED",
+                "rate": 0.9,
+                "verifier": "independent_acceptance_check",
+                "summary": "Matched intended user goal on 9 of 10 paired tasks.",
+            },
+            "quality": 0.92,
+            "user_effort": "minimal_confirmation",
+            "duration": 18.4,
+            "cost": "UNKNOWN",
+            "provenance": "live_eval_run_001",
+            "runtime_digest": "sha256:0123456789abcdef",
+            "freshness": "2026-12-20T04:00:00Z",
+            "method": "paired_blind_comparison",
+            "baseline_ref": "plain_model_baseline_v1",
+        },
+        {
+            "receipt_id": "rcpt_diag_001",
+            "evidence_class": "sandbox_diagnostic",
+            "user_goal_attainment": {"status": "NOT_RUN"},
+            "secondary_measurements": {
+                "quality": "NOT_RUN",
+                "user_effort": "UNKNOWN",
+                "duration": 0.2,
+                "cost": "NOT_RUN",
+            },
+            "provenance": "offline_sandbox",
+            "method": "deterministic_schema_probe",
+            "baseline_ref": None,
+        },
+    ]
+    contract["verification"]["scenario_attestations"] = [
+        {
+            "attestation_id": "att_check_status_001",
+            "scenario_id": "check_status",
+            "evidence_class": "live_acceptance",
+            "user_goal_attainment": {
+                "status": "PASSED",
+                "rate": 1.0,
+                "verifier": "independent_reviewer",
+            },
+            "provenance": "live_acceptance_001",
+            "freshness": "2026-12-20T04:00:00Z",
+            "method": "target_state_readback",
+        }
+    ]
+    assert not list(validator.iter_errors(contract))
+    assert not validate_document(contract, "agentx-contract.v2").errors
+
+    # Invalid evidence_class must be rejected.
+    bad_class = json.loads(json.dumps(contract))
+    bad_class["verification"]["evidence_receipts"][0]["evidence_class"] = "synthetic_claim"
+    assert validate_document(bad_class, "agentx-contract.v2").errors
+
+    # Out-of-range attainment rate (> 1.0) must be rejected.
+    bad_rate = json.loads(json.dumps(contract))
+    bad_rate["verification"]["evidence_receipts"][0]["user_goal_attainment"]["rate"] = 1.5
+    assert validate_document(bad_rate, "agentx-contract.v2").errors
+
+    # Unknown field inside evidence_receipts must be rejected.
+    bad_extra = json.loads(json.dumps(contract))
+    bad_extra["verification"]["evidence_receipts"][0]["extra_field"] = True
+    assert validate_document(bad_extra, "agentx-contract.v2").errors
+
+    # scenario_attestations requires scenario_id.
+    bad_att = json.loads(json.dumps(contract))
+    del bad_att["verification"]["scenario_attestations"][0]["scenario_id"]
+    assert validate_document(bad_att, "agentx-contract.v2").errors

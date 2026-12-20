@@ -74,6 +74,109 @@
         "human_intervention": {"type": ["string", "null"]}
       }
     },
+    "measurementValue": {
+      "description": "Optional secondary measurement value. Accepts non-negative numeric values, non-empty descriptive text, explicit UNKNOWN/NOT_RUN markers, or null.",
+      "anyOf": [
+        {"type": "number", "minimum": 0},
+        {"enum": ["UNKNOWN", "NOT_RUN"]},
+        {"$ref": "#/$defs/text"},
+        {"type": "null"}
+      ]
+    },
+    "evidenceMeasurements": {
+      "type": "object",
+      "description": "Optional secondary measurements attached to an evidence receipt. Unknown or unrun quantities stay UNKNOWN/NOT_RUN instead of zero.",
+      "additionalProperties": false,
+      "properties": {
+        "quality": {"$ref": "#/$defs/measurementValue"},
+        "user_effort": {"$ref": "#/$defs/measurementValue"},
+        "duration": {"$ref": "#/$defs/measurementValue"},
+        "cost": {"$ref": "#/$defs/measurementValue"}
+      }
+    },
+    "userGoalAttainment": {
+      "type": "object",
+      "description": "Primary verification outcome: independently verified user goal attainment.",
+      "additionalProperties": false,
+      "required": ["status"],
+      "properties": {
+        "status": {"enum": ["PASSED", "FAILED", "PARTIAL", "NOT_RUN", "UNKNOWN"]},
+        "rate": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+        "verifier": {"$ref": "#/$defs/text"},
+        "summary": {"$ref": "#/$defs/text"}
+      }
+    },
+    "evidenceReceipt": {
+      "type": "object",
+      "description": "Machine-readable verification evidence receipt suitable for reproducible empirical extraction.",
+      "additionalProperties": false,
+      "required": [
+        "evidence_class",
+        "user_goal_attainment",
+        "provenance",
+        "method"
+      ],
+      "properties": {
+        "receipt_id": {"$ref": "#/$defs/text"},
+        "scenario_id": {"$ref": "#/$defs/scenarioId"},
+        "evidence_class": {
+          "enum": ["live_paired_eval", "live_acceptance", "sandbox_diagnostic"],
+          "description": "Separates live paired evaluations and live acceptance from sandbox diagnostics."
+        },
+        "user_goal_attainment": {"$ref": "#/$defs/userGoalAttainment"},
+        "quality": {"$ref": "#/$defs/measurementValue"},
+        "user_effort": {"$ref": "#/$defs/measurementValue"},
+        "duration": {"$ref": "#/$defs/measurementValue"},
+        "cost": {"$ref": "#/$defs/measurementValue"},
+        "secondary_measurements": {"$ref": "#/$defs/evidenceMeasurements"},
+        "provenance": {"$ref": "#/$defs/text"},
+        "runtime_digest": {"$ref": "#/$defs/text"},
+        "freshness": {"$ref": "#/$defs/text"},
+        "method": {"$ref": "#/$defs/text"},
+        "baseline_ref": {
+          "anyOf": [
+            {"$ref": "#/$defs/text"},
+            {"type": "null"}
+          ],
+          "description": "Optional paired baseline reference distinguishing comparative effect from absolute attainment."
+        }
+      }
+    },
+    "scenarioAttestation": {
+      "type": "object",
+      "description": "Per-scenario machine-readable verification attestation reusing the evidence receipt structure.",
+      "additionalProperties": false,
+      "required": [
+        "scenario_id",
+        "evidence_class",
+        "user_goal_attainment",
+        "provenance",
+        "method"
+      ],
+      "properties": {
+        "attestation_id": {"$ref": "#/$defs/text"},
+        "scenario_id": {"$ref": "#/$defs/scenarioId"},
+        "evidence_class": {
+          "enum": ["live_paired_eval", "live_acceptance", "sandbox_diagnostic"]
+        },
+        "user_goal_attainment": {"$ref": "#/$defs/userGoalAttainment"},
+        "quality": {"$ref": "#/$defs/measurementValue"},
+        "user_effort": {"$ref": "#/$defs/measurementValue"},
+        "duration": {"$ref": "#/$defs/measurementValue"},
+        "cost": {"$ref": "#/$defs/measurementValue"},
+        "secondary_measurements": {"$ref": "#/$defs/evidenceMeasurements"},
+        "provenance": {"$ref": "#/$defs/text"},
+        "runtime_digest": {"$ref": "#/$defs/text"},
+        "freshness": {"$ref": "#/$defs/text"},
+        "method": {"$ref": "#/$defs/text"},
+        "baseline_ref": {
+          "anyOf": [
+            {"$ref": "#/$defs/text"},
+            {"type": "null"}
+          ]
+        }
+      }
+    },
     "secondaryMetrics": {
       "type": "object",
       "description": "Optional secondary verification dimensions reported alongside primary verified user goal attainment. Never mask failures with averages over successful cases.",
@@ -133,6 +236,16 @@
         },
         "secondary_metrics": {
           "$ref": "#/$defs/secondaryMetrics"
+        },
+        "evidence_receipts": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/evidenceReceipt"},
+          "description": "Optional machine-readable evidence receipts enabling reproducible empirical reporting."
+        },
+        "scenario_attestations": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/scenarioAttestation"},
+          "description": "Optional per-scenario machine-readable verification attestations."
         },
         "comparisons": {
           "type": "array",
