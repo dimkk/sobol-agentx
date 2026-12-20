@@ -19,7 +19,7 @@ The CLI was used for forecast, harness pacing advice and accepted-result cost. T
 
 ## Failures and costs
 
-Both deterministic arms failed the exact-dollar task, each scoring 5/6. Returning UNKNOWN was the correct boundary response but did not satisfy the exact-value criterion. A separate sandbox story passes when it preserves that unknown. The GraphQL task took five calls in flat mode and four with AgentX including feedback. Across six tasks, AgentX used 27 calls versus 11 and 54,891 discovery bytes versus 12,761. Six of its calls were feedback submissions. Human acceptance and model behavior remain unmeasured.
+Both deterministic arms failed the exact-dollar task, each scoring 5/6. Returning UNKNOWN was the correct boundary response but did not satisfy the exact-value criterion. A separate sandbox story passes when it preserves that unknown. The GraphQL task took five calls in flat mode and four with AgentX including feedback. Across six tasks, AgentX used 27 calls versus 11 and 60,867 discovery bytes versus 12,841. Six of its calls were feedback submissions. Human acceptance and model behavior remain unmeasured.
 
 ## Changes worth testing next
 

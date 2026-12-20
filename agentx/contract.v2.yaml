@@ -1,0 +1,214 @@
+contract_version: 2
+product: sobol-agentx
+version: "2.0.0"
+display_name: "AgentX"
+provenance: DETERMINISTIC_SANDBOX
+summary: >-
+  Canonical self-contract for the AgentX product framework: progressive
+  discovery, execution, value verification and unified feedback, plus product
+  authoring, live onboarding and service lifecycle operations.
+limitations:
+  - "Verification evidence is empty until independent live acceptance evidence is recorded."
+  - "HOLD items from the owner order are excluded from this contract."
+value:
+  audience: "Product owners and agent builders who expose tools to agents."
+  outcome: "Agents discover the right tool, verify user value and report structured feedback through one contract."
+  why: "A single validated contract keeps discovery progressive, boundaries explicit and feedback accountable."
+  not_for: "Systems that only need a static, undocumented tool list without verification or feedback."
+scenarios:
+  - id: US-AX-02
+    kind: user_goal
+    title: Progressive discovery of the product contract
+    human_value: "An agent requests a compact index first and loads scenario detail only when needed."
+    status: supported
+    capability_refs:
+      - agentx_discover
+      - agentx_scenario_detail
+    callable_tools:
+      - agentx_discover
+      - agentx_scenario_detail
+    expected_outcome: "Discovery returns the contract version, capabilities, constraints and scenarios for the requested mode."
+    acceptance_criteria:
+      - "Discovery returns contract_version and a capability list."
+      - "A compact index stays within 2048 UTF-8 bytes."
+  - id: US-AX-03
+    kind: user_goal
+    title: Read-only progress in the Explorer
+    human_value: "An owner sees live product state, scenarios and checks without mutating the product."
+    status: supported
+    capability_refs:
+      - agentx_discover
+    expected_outcome: "The Explorer lists products and runs read-only discovery for the selected product."
+    acceptance_criteria:
+      - "Discovery does not invoke mutating tools."
+  - id: US-AX-04
+    kind: user_goal
+    title: Plan, apply, verify and roll back a mutation
+    human_value: "A mutating operation is proven safe through an explicit lifecycle and idempotent replay."
+    status: supported
+    capability_refs:
+      - mutation_lifecycle
+    expected_outcome: "The lifecycle produces a plan handle, verifies the applied effect and supports rollback."
+    acceptance_criteria:
+      - "Apply requires an idempotency key and replay returns the original result."
+  - id: US-AX-06
+    kind: user_goal
+    title: Unified feedback with correlation identifiers
+    human_value: "An agent reports a problem once and receives a receipt with a correlation identifier."
+    status: supported
+    capability_refs:
+      - agentx_report_feedback
+    callable_tools:
+      - agentx_report_feedback
+    expected_outcome: "Feedback is validated, redacted, deduplicated and stored with a correlation identifier."
+    acceptance_criteria:
+      - "Every persisted feedback event carries a correlation_id."
+      - "The receipt includes receipt_id, recorded, deduplicated and sink."
+  - id: US-AX-01
+    kind: user_goal
+    title: Author and validate a product contract
+    human_value: "A product author writes a contract and a capability index that validate against the published schemas."
+    status: supported
+    capability_refs:
+      - contract_validate
+    expected_outcome: "The authored contract and capability index pass Draft 2020-12 schema validation with zero errors."
+    acceptance_criteria:
+      - "Schema validation reports zero errors."
+      - "The capability index is at most 2048 UTF-8 bytes."
+  - id: US-AX-12
+    kind: user_goal
+    title: Onboarding prompts for a standalone agent profile
+    human_value: "A new agent starts with clear entry prompts and an honest profile of what the product can do."
+    status: supported
+    capability_refs:
+      - onboarding_prompts
+    expected_outcome: "Discovery exposes onboarding_prompts and standalone_agent_profile."
+    acceptance_criteria:
+      - "Onboarding prompts are present in discovery output."
+  - id: US-AX-08
+    kind: user_goal
+    title: Rotate the remote bearer token without downtime
+    human_value: "An operator rotates a credential and the service keeps serving without a restart."
+    status: supported
+    capability_refs:
+      - token_rotate
+    expected_outcome: "The remote client rereads the token from its source on each request and never logs secret values."
+    acceptance_criteria:
+      - "A rotated token is accepted on the next request without restarting the service."
+  - id: US-AX-05
+    kind: user_goal
+    title: Role-based access and session isolation
+    human_value: "Each caller only sees and executes capabilities allowed by its permissions."
+    status: supported
+    capability_refs:
+      - session_policy
+    expected_outcome: "Denied calls return a permission error with recovery hints."
+    acceptance_criteria:
+      - "Calls without a required permission are denied."
+  - id: US-AX-09
+    kind: user_goal
+    title: Restart resilience and replayable metrics
+    human_value: "After a restart the service rebuilds its feedback history and reports consistent metrics."
+    status: supported
+    capability_refs:
+      - service_lifecycle
+    expected_outcome: "Feedback history is rehydrated on restart and replay metrics stay consistent with stored results."
+    acceptance_criteria:
+      - "Feedback history survives a restart."
+  - id: US-AX-14
+    kind: user_goal
+    title: Offboarding preserves feedback history
+    human_value: "Retiring a product keeps previously recorded feedback auditable."
+    status: supported
+    capability_refs:
+      - service_lifecycle
+    expected_outcome: "Offboarding stops the service while the feedback store remains readable."
+    acceptance_criteria:
+      - "Feedback history remains readable after offboarding."
+capabilities:
+  - name: agentx_discover
+    intent: "Return a compact or detailed overview of the product contract."
+    description: "Progressive discovery entry point for the AgentX protocol."
+    mutability: read_only
+    kind: discover
+    side_effects: ["none"]
+    status: supported
+  - name: agentx_scenario_detail
+    intent: "Return guidance and acceptance criteria for one scenario."
+    mutability: read_only
+    kind: query
+    side_effects: ["none"]
+    status: supported
+  - name: agentx_report_feedback
+    intent: "Record structured, de-identified product feedback."
+    mutability: mutating
+    kind: other
+    side_effects: ["local_write"]
+    requires_confirmation: false
+    status: supported
+  - name: contract_validate
+    intent: "Validate a product contract and capability index against the published schemas."
+    mutability: read_only
+    kind: validate
+    side_effects: ["none"]
+    status: supported
+  - name: onboarding_prompts
+    intent: "Return onboarding prompts and a standalone agent profile for a new product."
+    mutability: read_only
+    kind: query
+    side_effects: ["none"]
+    status: supported
+  - name: token_rotate
+    intent: "Rotate the remote bearer credential without restarting the service."
+    mutability: mutating
+    kind: apply
+    side_effects: ["credential_use"]
+    status: supported
+  - name: session_policy
+    intent: "Authorize callers by role and isolate sessions."
+    mutability: read_only
+    kind: verify
+    side_effects: ["none"]
+    status: supported
+  - name: service_lifecycle
+    intent: "Start, restart and offboard the service while preserving feedback history."
+    mutability: mutating
+    kind: apply
+    side_effects: ["local_write"]
+    status: supported
+  - name: mutation_lifecycle
+    intent: "Plan, apply, verify and roll back a mutating operation."
+    mutability: mutating
+    kind: plan
+    side_effects: ["local_write"]
+    requires_confirmation: true
+    status: supported
+constraints:
+  roles: ["reader", "operator", "admin"]
+  permissions: ["catalog:read", "catalog:write", "local:feedback"]
+  feature_flags: ["live_feed"]
+  policies:
+    transport: "Loopback-only HTTP transport; non-loopback exposure is out of scope."
+    feedback: "Feedback is de-identified, rate limited and deduplicated before storage."
+    tokens: "Bearer tokens are read from a named environment variable or owner-only token file and never logged."
+    evidence: "Missing live evidence is reported as NOT_RUN, never inferred from sandbox runs."
+  limitations:
+    - "Sandbox and replay checks do not raise verification status."
+verification:
+  method: "Schema validation and automated tests for the product contract and Explorer checks."
+  criteria:
+    - "Contract and capability index validate against the published JSON schemas with zero errors."
+    - "Capability index matches the contract capabilities exactly."
+  status: NOT_RUN
+  evidence: []
+feedback:
+  enabled: true
+  tool_name: agentx_report_feedback
+  auto_report_on_run: false
+  categories: ["bug", "unclear_contract", "missing_capability", "inefficient_scenario", "wrong_boundary", "other", "runtime_drift", "stale_runtime", "acceptance_failure", "degraded_capability", "bypass_detected"]
+  max_payload_bytes: 4096
+  max_summary_chars: 1000
+  max_excerpt_chars: 500
+  dedup_seconds: 300
+  max_events: 20
+  window_seconds: 60

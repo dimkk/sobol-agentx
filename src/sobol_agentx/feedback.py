@@ -20,8 +20,17 @@ from .errors import AgentXError, ErrorEnvelope, ErrorItem, ProblemDetail, make_p
 from .redact import redact_text
 
 FeedbackCategory = Literal[
-    "bug", "unclear_contract", "missing_capability", "inefficient_scenario", "wrong_boundary", "other",
-    "runtime_drift", "stale_runtime", "acceptance_failure", "degraded_capability", "bypass_detected"
+    "bug",
+    "unclear_contract",
+    "missing_capability",
+    "inefficient_scenario",
+    "wrong_boundary",
+    "other",
+    "runtime_drift",
+    "stale_runtime",
+    "acceptance_failure",
+    "degraded_capability",
+    "bypass_detected",
 ]
 FeedbackSeverity = Literal["low", "medium", "high", "critical"]
 
@@ -151,7 +160,9 @@ class InMemoryFeedbackSink:
 class CallbackFeedbackSink:
     """Owner-supplied callback sink."""
 
-    def __init__(self, callback: Callable[[dict[str, Any]], Any], *, name: str = "callback") -> None:
+    def __init__(
+        self, callback: Callable[[dict[str, Any]], Any], *, name: str = "callback"
+    ) -> None:
         self._callback = callback
         self.name = name
 
@@ -159,12 +170,140 @@ class CallbackFeedbackSink:
         self._callback(dict(event))
 
 
+def _restrict_windows_acl(path: Path) -> tuple[bool, str | None]:
+    """Restrict an existing file's NTFS DACL to the current user only."""
+    if os.name != "nt":
+        return False, "not_windows"
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        token_query = 0x0008
+        token_user = 1
+        dacl_security_information = 0x00000004
+        se_file_object = 1
+
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
+        advapi32.OpenProcessToken.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.HANDLE),
+        ]
+        advapi32.OpenProcessToken.restype = wintypes.BOOL
+        advapi32.GetTokenInformation.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        advapi32.GetTokenInformation.restype = wintypes.BOOL
+        advapi32.ConvertSidToStringSidW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+        advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(wintypes.ULONG),
+        ]
+        advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
+        advapi32.GetSecurityDescriptorDacl.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(wintypes.BOOL),
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(wintypes.BOOL),
+        ]
+        advapi32.GetSecurityDescriptorDacl.restype = wintypes.BOOL
+        advapi32.SetNamedSecurityInfoW.argtypes = [
+            wintypes.LPWSTR,
+            ctypes.c_int,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+        ]
+        advapi32.SetNamedSecurityInfoW.restype = wintypes.DWORD
+
+        token = wintypes.HANDLE()
+        if not advapi32.OpenProcessToken(
+            kernel32.GetCurrentProcess(), token_query, ctypes.byref(token)
+        ):
+            return False, "OpenProcessToken failed"
+        try:
+            needed = wintypes.DWORD(0)
+            advapi32.GetTokenInformation(token, token_user, None, 0, ctypes.byref(needed))
+            if needed.value == 0:
+                return False, "GetTokenInformation size failed"
+            buffer = ctypes.create_string_buffer(needed.value)
+            if not advapi32.GetTokenInformation(
+                token, token_user, buffer, needed.value, ctypes.byref(needed)
+            ):
+                return False, "GetTokenInformation failed"
+            sid = ctypes.c_void_p.from_buffer(buffer).value
+            if not sid:
+                return False, "Missing user SID"
+            sid_text = ctypes.c_void_p()
+            if not advapi32.ConvertSidToStringSidW(sid, ctypes.byref(sid_text)):
+                return False, "ConvertSidToStringSidW failed"
+            try:
+                sid_value = sid_text.value
+                if not sid_value:
+                    return False, "Empty user SID string"
+                sid_str = ctypes.wstring_at(sid_value)
+            finally:
+                kernel32.LocalFree(sid_text)
+        finally:
+            kernel32.CloseHandle(token)
+
+        sddl = f"D:P(A;;FA;;;{sid_str})"
+        descriptor = ctypes.c_void_p()
+        if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl, 1, ctypes.byref(descriptor), None
+        ):
+            return False, "ConvertStringSecurityDescriptor failed"
+        try:
+            present = wintypes.BOOL()
+            dacl = ctypes.c_void_p()
+            defaulted = wintypes.BOOL()
+            if (
+                not advapi32.GetSecurityDescriptorDacl(
+                    descriptor, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted)
+                )
+                or not present.value
+                or not dacl.value
+            ):
+                return False, "GetSecurityDescriptorDacl failed"
+            result = advapi32.SetNamedSecurityInfoW(
+                str(path), se_file_object, dacl_security_information, None, None, dacl, None
+            )
+            if result != 0:
+                return False, f"SetNamedSecurityInfoW failed ({result})"
+        finally:
+            kernel32.LocalFree(descriptor)
+        return True, None
+    except Exception as exc:  # noqa: BLE001 - diagnostics must stay secret-free
+        return False, type(exc).__name__
+
+
 class JsonlFileFeedbackSink:
-    """Append-only JSONL sink using flush + fsync and owner-only POSIX mode.
+    """Append-only JSONL sink using flush + fsync and owner-only permissions.
 
     On POSIX systems the file is created with mode ``0o600`` and hardened with
-    ``chmod(0o600)``. On Windows NTFS ACLs are inherited from the parent
-    directory and should be restricted by the operator/deployment.
+    ``chmod(0o600)``. On Windows the NTFS DACL is restricted to the current
+    user (owner-only, inheritance disabled) via the Win32 API; if that call is
+    unavailable the sink keeps working and records a secret-free diagnostic
+    that can be read with :meth:`security_diagnostics`.
     """
 
     name = "jsonl_file"
@@ -175,6 +314,31 @@ class JsonlFileFeedbackSink:
         self.max_bytes = max_bytes
         self.path = Path(path)
         self._lock = threading.Lock()
+        self._acl_state = "pending" if os.name == "nt" else "posix_0600"
+        self._acl_error: str | None = None
+
+    def security_diagnostics(self) -> dict[str, str | None]:
+        """Return secret-free permission hardening diagnostics."""
+        info: dict[str, str | None] = {
+            "platform": "windows" if os.name == "nt" else "posix",
+            "hardening": None,
+            "fallback_reason": self._acl_error,
+        }
+        if os.name == "nt":
+            info["hardening"] = (
+                "windows_owner_only_dacl" if self._acl_state == "owner_only" else self._acl_state
+            )
+        else:
+            info["hardening"] = "posix_0600" if hasattr(os, "fchmod") else "umask"
+        return info
+
+    def _harden(self, fd: int) -> None:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        if os.name == "nt" and self._acl_state != "owner_only":
+            ok, reason = _restrict_windows_acl(self.path)
+            self._acl_state = "owner_only" if ok else "inherited"
+            self._acl_error = None if ok else reason
 
     def _open(self, flags: int) -> int:
         if os.path.islink(self.path):
@@ -236,8 +400,7 @@ class JsonlFileFeedbackSink:
                 fd = fh.fileno()
                 if os.fstat(fd).st_size + len(payload) > self.max_bytes:
                     raise OSError("Feedback file full. Rotate before retrying.")
-                if hasattr(os, "fchmod"):
-                    os.fchmod(fd, 0o600)
+                self._harden(fd)
                 fh.write(payload)
                 fh.flush()
                 os.fsync(fd)
@@ -442,8 +605,9 @@ class FeedbackRouter:
             if tool_name is not None:
                 tool_name = redact_text(tool_name)
         corr = payload.get("correlation_id") or correlation_id
-        if corr is not None:
-            corr = redact_text(str(corr)[:512])[:128]
+        if corr is None:
+            corr = "corr_" + os.urandom(8).hex()
+        corr = redact_text(str(corr)[:512])[:128]
         excerpt_raw = payload.get("input_excerpt")
         excerpt: str | None = None
         if excerpt_raw is not None:
@@ -453,7 +617,9 @@ class FeedbackRouter:
                     "input_excerpt must be a string when provided.",
                     "Pass an optional short string excerpt.",
                 )
-            excerpt = redact_text(excerpt_raw[:max_raw_excerpt]).strip()[: self.max_excerpt_chars] or None
+            excerpt = (
+                redact_text(excerpt_raw[:max_raw_excerpt]).strip()[: self.max_excerpt_chars] or None
+            )
         receipt_id = "rcpt_" + os.urandom(12).hex()
         bindings = {}
         for key in BINDINGS:
@@ -479,10 +645,7 @@ class FeedbackRouter:
             if excerpt is not None:
                 event.input_excerpt = None
                 event_dict = event.to_dict()
-            while (
-                _payload_size(event_dict) > self.max_payload_bytes
-                and len(event.summary) > 32
-            ):
+            while _payload_size(event_dict) > self.max_payload_bytes and len(event.summary) > 32:
                 cut = max(32, len(event.summary) // 2)
                 event.summary = event.summary[:cut].rstrip()
                 event_dict = event.to_dict()
@@ -498,7 +661,9 @@ class FeedbackRouter:
                         correlation_id=corr,
                     )
                 )
-        fingerprint = _feedback_fingerprint(category, scenario_id, tool_name, event.summary, event_dict)
+        fingerprint = _feedback_fingerprint(
+            category, scenario_id, tool_name, event.summary, event_dict
+        )
         now = self._clock()
         with self._lock:
             stale = [
