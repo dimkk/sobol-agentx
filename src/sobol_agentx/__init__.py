@@ -88,8 +88,10 @@ from .schema import (
     feedback_tool_name,
     is_valid,
     load_bundled_schema,
+    runtime_blocks_goal,
     validate_capability_index_bytes,
     validate_document,
+    validate_runtime,
 )
 
 __version__ = "0.1.0"
@@ -163,7 +165,9 @@ __all__ = [
     "result_structured",
     "sha256_text",
     "validate_capability_index_bytes",
+    "runtime_blocks_goal",
     "validate_document",
+    "validate_runtime",
     "validation_problem",
     "VerifyCheck",
     "VerifyReport",

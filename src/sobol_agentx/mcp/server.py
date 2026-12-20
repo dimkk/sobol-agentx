@@ -21,6 +21,7 @@ from ..errors import (
     make_problem,
     validation_problem,
 )
+from ..feedback import BINDINGS, CATEGORIES
 from ..schema import validate_document
 from .protocol import (
     INTERNAL_ERROR,
@@ -88,20 +89,14 @@ TOOL_REPORT_FEEDBACK_SCHEMA: dict[str, Any] = {
     "properties": {
         "category": {
             "type": "string",
-            "enum": [
-                "bug",
-                "unclear_contract",
-                "missing_capability",
-                "inefficient_scenario",
-                "wrong_boundary",
-                "other",
-            ],
+            "enum": sorted(CATEGORIES),
         },
         "severity": {"type": "string", "enum": ["low", "medium", "high", "critical"]},
         "summary": {"type": "string", "minLength": 1, "maxLength": 1000},
         "scenario_id": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{1,47}$"},
         "tool_name": {"type": "string", "pattern": "^[a-z][a-z0-9_]{1,47}$"},
         "correlation_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        **{key: {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$"} for key in BINDINGS},
         "input_excerpt": {"type": "string", "maxLength": 500},
     },
 }

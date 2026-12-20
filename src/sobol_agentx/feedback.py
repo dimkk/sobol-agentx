@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import threading
 import time
@@ -12,20 +13,20 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, get_args, runtime_checkable
 
 from .canon import canonical_json_sha256
 from .errors import AgentXError, ErrorEnvelope, ErrorItem, ProblemDetail, make_problem
 from .redact import redact_text
 
 FeedbackCategory = Literal[
-    "bug", "unclear_contract", "missing_capability", "inefficient_scenario", "wrong_boundary", "other"
+    "bug", "unclear_contract", "missing_capability", "inefficient_scenario", "wrong_boundary", "other",
+    "runtime_drift", "stale_runtime", "acceptance_failure", "degraded_capability", "bypass_detected"
 ]
 FeedbackSeverity = Literal["low", "medium", "high", "critical"]
 
-CATEGORIES: frozenset[str] = frozenset(
-    {"bug", "unclear_contract", "missing_capability", "inefficient_scenario", "wrong_boundary", "other"}
-)
+CATEGORIES: frozenset[str] = frozenset(get_args(FeedbackCategory))
+BINDINGS = ("observed_digest", "desired_digest", "runtime_instance_id", "goal_scope_id")
 SEVERITIES: frozenset[str] = frozenset({"low", "medium", "high", "critical"})
 
 MAX_SUMMARY_CHARS = 1000
@@ -58,6 +59,10 @@ class FeedbackEvent:
     correlation_id: str | None = None
     input_excerpt: str | None = None
     created_at: str = ""
+    observed_digest: str | None = None
+    desired_digest: str | None = None
+    runtime_instance_id: str | None = None
+    goal_scope_id: str | None = None
 
     def __post_init__(self) -> None:
         if not self.created_at:
@@ -80,11 +85,15 @@ class FeedbackEvent:
             data["correlation_id"] = self.correlation_id
         if self.input_excerpt is not None:
             data["input_excerpt"] = self.input_excerpt
+        for key in BINDINGS:
+            if getattr(self, key) is not None:
+                data[key] = getattr(self, key)
         return data
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> FeedbackEvent:
         return cls(
+            **{key: data.get(key) for key in BINDINGS},
             receipt_id=str(data["receipt_id"]),
             category=str(data["category"]),
             severity=str(data["severity"]),
@@ -254,9 +263,11 @@ def _feedback_fingerprint(
     scenario_id: str | None,
     tool_name: str | None,
     summary: str,
+    record: Mapping[str, Any],
 ) -> str:
     return canonical_json_sha256(
         {
+            **{key: record[key] for key in BINDINGS if key in record},
             "category": category,
             "scenario_id": scenario_id,
             "tool_name": tool_name,
@@ -335,6 +346,7 @@ class FeedbackRouter:
                         scenario_id if isinstance(scenario_id, str) else None,
                         tool_name if isinstance(tool_name, str) else None,
                         summary,
+                        record,
                     )
                     prev = self._dedup.get(fp)
                     if prev is None or ts >= prev[1]:
@@ -402,7 +414,7 @@ class FeedbackRouter:
             raise self._invalid(
                 "category",
                 "category must be one of the allowed enum values.",
-                "Use one of: bug, unclear_contract, missing_capability, inefficient_scenario, wrong_boundary, other.",
+                "Use one of: " + ", ".join(sorted(CATEGORIES)),
             )
         severity = payload.get("severity")
         if not isinstance(severity, str) or severity not in SEVERITIES:
@@ -443,7 +455,15 @@ class FeedbackRouter:
                 )
             excerpt = redact_text(excerpt_raw[:max_raw_excerpt]).strip()[: self.max_excerpt_chars] or None
         receipt_id = "rcpt_" + os.urandom(12).hex()
+        bindings = {}
+        for key in BINDINGS:
+            if key in payload:
+                value = payload[key]
+                if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", value):
+                    raise self._invalid(key, "Invalid binding.", "Use an opaque identifier.")
+                bindings[key] = redact_text(value)
         event = FeedbackEvent(
+            **bindings,
             receipt_id=receipt_id,
             category=category,
             severity=severity,
@@ -478,7 +498,7 @@ class FeedbackRouter:
                         correlation_id=corr,
                     )
                 )
-        fingerprint = _feedback_fingerprint(category, scenario_id, tool_name, summary)
+        fingerprint = _feedback_fingerprint(category, scenario_id, tool_name, event.summary, event_dict)
         now = self._clock()
         with self._lock:
             stale = [

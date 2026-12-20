@@ -184,7 +184,8 @@ def test_agentx_error_carries_problem() -> None:
 def test_schema_loader_and_validation_errors() -> None:
     for name in ("error-envelope", "capability-index", "tool-metadata", "lifecycle-result", "telemetry-event", "elicitation-request"):
         schema = load_bundled_schema(name)
-        assert schema["$id"] == f"urn:agentx:schema:{name}:1"
+        version = 2 if name == "telemetry-event" else 1
+        assert schema["$id"] == f"urn:agentx:schema:{name}:{version}"
         assert load_bundled_schema(f"urn:agentx:schema:{name}:1")["$id"] == schema["$id"]
     with pytest.raises(FileNotFoundError):
         load_bundled_schema("unknown-schema")

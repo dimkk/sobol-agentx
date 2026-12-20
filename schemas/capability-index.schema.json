@@ -19,6 +19,34 @@
       "additionalProperties": false,
       "required": ["method", "criteria", "status", "evidence"],
       "properties": {
+        "drift_status": {
+          "enum": [
+            "CONVERGED",
+            "PARTIAL_ROLLOUT",
+            "DRIFT",
+            "STALE",
+            "BYPASS",
+            "UNKNOWN"
+          ]
+        },
+        "freshness": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "observed_at",
+            "ttl_seconds"
+          ],
+          "properties": {
+            "observed_at": {
+              "type": "string",
+              "pattern": "^[0-9T:.-]{19,32}Z$"
+            },
+            "ttl_seconds": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
         "method": {"$ref": "#/$defs/text"},
         "criteria": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/text"}},
         "status": {"enum": ["NOT_RUN", "PASSED", "FAILED"]},

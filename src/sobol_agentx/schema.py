@@ -5,13 +5,15 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from ._validation import violations
+from ._validation import Violation, violations
 from .canon import canonical_json_bytes, json_pointer_from_path
 from .errors import ErrorEnvelope, ErrorItem, ProblemDetail, sanitize_code
+from .redact import redact_text
 
 SCHEMA_NAMES: tuple[str, ...] = (
     "agentx-contract.v2",
@@ -187,6 +189,63 @@ def _item_from_error(error: Any) -> ErrorItem:
     )
 
 
+def _runtime_checks(runtime):
+    summary = runtime["observed_summary"]
+    total = summary["total_instances"]
+    matched = summary["converged_instances"]
+    if matched + summary["anomalous_instances"] != total:
+        raise ValueError("Inconsistent runtime instance counts")
+    if runtime["drift_status"] == "CONVERGED" and (
+        matched != total or runtime["artifact_digest"] != runtime["loaded_revision_digest"]
+    ):
+        raise ValueError("Convergence requires matching loaded bytes and all instances")
+    datetime.fromisoformat(runtime["freshness"]["observed_at"])
+    for exception in runtime.get("bounded_exceptions", []):
+        datetime.fromisoformat(exception["expires_at"])
+
+
+def validate_runtime(runtime: Mapping[str, Any]) -> None:
+    """Check a standalone observation, including cross-field invariants."""
+    rule = load_bundled_schema("agentx-contract.v2")["$defs"]["runtime_conformance"]
+    if next(violations(runtime, rule), None):
+        raise ValueError("Invalid runtime observation")
+    _runtime_checks(runtime)
+
+
+def runtime_blocks_goal(runtime: Mapping[str, Any], goal_scope_id: str, *, now=None) -> bool:
+    """Evaluate one observation against the exact goals it covers."""
+    validate_runtime(runtime)
+    if goal_scope_id not in runtime["goal_scope_ids"]:
+        return False
+    fresh = runtime["freshness"]
+    observed = datetime.fromisoformat(fresh["observed_at"])
+    age = ((now or datetime.now(UTC)) - observed).total_seconds()
+    return runtime["drift_status"] != "CONVERGED" or not 0 <= age < fresh["ttl_seconds"]
+
+
+def _semantic_errors(document, schema_id):
+    if schema_id == "urn:agentx:schema:agentx-contract:2":
+        runtime = document["verification"].get("runtime_conformance")
+        if runtime is not None:
+            try:
+                _runtime_checks(runtime)
+            except ValueError:
+                yield Violation("runtime_conformance", ("verification", "runtime_conformance"))
+    elif schema_id == "urn:agentx:schema:capability-index:1":
+        if fresh := document.get("verification", {}).get("freshness"):
+            try:
+                datetime.fromisoformat(fresh["observed_at"])
+            except ValueError:
+                yield Violation("timestamp", ("verification", "freshness", "observed_at"))
+    elif schema_id == "urn:agentx:schema:telemetry-event:2":
+        acceptance = document.get("independent_acceptance")
+        if acceptance and acceptance["verifier_id"] == acceptance["performer_id"]:
+            yield Violation("independent_verifier", ("independent_acceptance", "verifier_id"))
+        goal = document.get("goal_summary", "")
+        if redact_text(goal) != goal:
+            yield Violation("private_data", ("goal_summary",))
+
+
 def validate_document(
     instance: Any,
     schema: str | Mapping[str, Any],
@@ -211,6 +270,8 @@ def validate_document(
         key=lambda err: (list(err.absolute_path), str(err.validator), err.message),
     )
     items = [_item_from_error(error) for error in raw_errors]
+    if not items:
+        items.extend(_item_from_error(e) for e in _semantic_errors(instance, schema_doc.get("$id")))
     # JSON Schema cannot compare the values of sibling properties.
     if (
         not items

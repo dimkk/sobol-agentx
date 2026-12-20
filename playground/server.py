@@ -15,6 +15,8 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
+from sobol_agentx.feedback import BINDINGS
+
 from ._http import strict_json
 from .discovery import ROOT, SANDBOX, TOOL_REPORT_FEEDBACK, Probe, discover, factories
 from .remote import (
@@ -274,7 +276,7 @@ class Handler(BaseHTTPRequestHandler):
             if action == "reset":
                 response = {"reset": True}
             elif action == "feedback":
-                allowed = {"category", "summary", "severity"}
+                allowed = {"category", "summary", "severity", *BINDINGS}
                 if native:
                     allowed.update({"scenario_id", "tool_name", "correlation_id", "input_excerpt"})
                 if data.keys() - allowed:
