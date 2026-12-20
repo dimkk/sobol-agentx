@@ -1636,7 +1636,9 @@
         ? "Expected denial verified"
         : r.passed
           ? "Checks passed"
-          : "Checks failed";
+          : r.checks?.some((check) => check.manual_review_required)
+            ? "Checks incomplete · manual review required"
+            : "Checks failed";
       head.append(
         node(
           "span",
@@ -1652,8 +1654,12 @@
       if (source) head.append(setBadge(node("span"), source));
       const facts = summaryFacts(data, spec.observation_labels || {});
       const list = node("ul");
-      for (const check of uniqueChecks(r.checks))
-        list.append(node("li", ((check.passed ?? check.result) ? "✓ " : "× ") + (check.criterion ?? check.label)));
+      for (const check of uniqueChecks(r.checks)) {
+        const prefix = check.manual_review_required
+          ? "Manual review required: "
+          : (check.passed ?? check.result) ? "✓ " : "× ";
+        list.append(node("li", prefix + (check.criterion ?? check.label)));
+      }
       const items = [head];
       const summary =
         r.result.human_summary ||
@@ -1842,7 +1848,7 @@
       const requested = new URLSearchParams(location.search).get("product");
       for (const p of products) {
         const option = new Option(p.name, p.id);
-        option.dataset.mode = p.mode;
+        option.dataset.mode = p.registration_mode ?? p.mode;
         $("product").add(option);
       }
       if (products.some((p) => p.id === requested)) $("product").value = requested;

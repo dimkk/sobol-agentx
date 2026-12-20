@@ -254,6 +254,47 @@ def test_reject_redirects_and_invalid_native_json(backend, status, body):
     assert len(backend.calls) == 1
 
 
+@pytest.mark.parametrize("required", [False, True])
+def test_health_is_local_and_secret_free(backend, monkeypatch, required):
+    monkeypatch.delenv("AGENTX_EXPLORER_TOKEN", raising=False)
+    token = secrets.token_hex(16) if required else None
+    with running(serve(port=0, shadowpacer_url=backend.url, api_token=token)) as server:
+        listed = request(server, "/api/products")
+        assert next(p for p in listed if p["id"] == "shadowpacer_live")["last_discovery_mode"] is None
+        expected = {"status": "ok", "products_count": len(listed), "token_required": required}
+        assert json.loads(request(server, "/health")) == expected
+        assert request(server, "/api/health") == expected
+        assert not backend.calls
+
+
+def test_native_scenario_criteria(backend):
+    client = RemoteAgentXMcpClient(backend.url, token_env=TOKEN_ENV)
+    story = backend.contract["scenarios"][0]
+    story["acceptance_criteria"] = ["read_only=true"]
+    criteria = ["decision=allow", "stats.count=2"]
+    story["technical_details"]["verification"] = {"acceptance_criteria": criteria}
+    backend.result["data"].update(decision="allow", stats={"count": 2})
+    assert run(client, "SP-01")["passed"]
+
+    criteria.extend(["missing=false", "decision=deny"])
+    report = run(client, "SP-01")
+    assert not report["passed"]
+    assert [c["passed"] for c in report["checks"][-5:]] == [True, True, True, False, False]
+
+    criteria[:] = ["decision=allow for clean prompt", "Review the decision"]
+    report = run(client, "SP-01")
+    assert not report["passed"]
+    assert report["checks"][-2:] == [
+        {
+            "criterion": text,
+            "status": "unverified",
+            "manual_review_required": True,
+            "passed": False,
+        }
+        for text in criteria
+    ]
+
+
 def test_product_contract_and_feedback(backend, capsys):
     with running(serve(port=0, shadowpacer_url=backend.url)) as server:
         products = {p["id"]: p["mode"] for p in request(server, "/api/products")}
@@ -314,6 +355,12 @@ def test_product_contract_and_feedback(backend, capsys):
         assert not backend.calls
         backend.contract["provenance"] = "DEGRADED_UNKNOWN"
         assert request(server, BASE + "discover")["agentx"]["mode"] == "DEGRADED_UNKNOWN"
+        backend.calls.clear()
+        listed = {p["id"]: p for p in request(server, "/api/products")}
+        live = listed["shadowpacer_live"]
+        assert live["registration_mode"] == live["mode"] == "LIVE_NATIVE_AGENTX"
+        assert live["last_discovery_mode"] == "DEGRADED_UNKNOWN"
+        assert not backend.calls
 
 
 def test_native_checks_and_no_boundary_invocation(backend):

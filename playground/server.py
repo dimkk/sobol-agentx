@@ -34,12 +34,16 @@ def results():
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"rows": []}
 
 
-def products(registry):
+def products(registry, discovery=None):
+    discovery = discovery or {}
     return [
         {
             "id": key,
             "name": getattr(registry[key], "display_name", key.replace("_", " ").title()),
-            "mode": getattr(registry[key], "backend_mode", SANDBOX),
+            # Legacy mode describes registration only. Listing never probes upstream.
+            "mode": (mode := getattr(registry[key], "backend_mode", SANDBOX)),
+            "registration_mode": mode,
+            "last_discovery_mode": discovery.get(key, {}).get("agentx", {}).get("mode"),
         }
         for key in registry
     ]
@@ -210,8 +214,16 @@ class Handler(BaseHTTPRequestHandler):
             if self.server.local_session:
                 self.local_session = True
             return self.send(self.server.html)
+        if get and path in ("/health", "/api/health"):
+            return self.send(
+                {
+                    "status": "ok",
+                    "products_count": len(registry),
+                    "token_required": not self.server.local_session,
+                }
+            )
         if get and path == "/api/products":
-            return self.send(products(registry))
+            return self.send(products(registry, self.server.discovery))
         if get and path == "/api/session":
             return self.send({"token_required": not self.server.local_session})
         if get and path == "/api/s0/results":
@@ -225,7 +237,9 @@ class Handler(BaseHTTPRequestHandler):
         native = getattr(registry[key], "backend_mode", None) == NATIVE
         if get:
             with self.server.discovery_locks[key]:
-                if native or key not in self.server.discovery:
+                if native:
+                    self.server.discovery.pop(key, None)
+                if key not in self.server.discovery:
                     app = registry[key]()
                     agentx = discover(app)
                     views = {
