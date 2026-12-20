@@ -25,6 +25,35 @@ def check_fields(data, expectations):
     return checks
 
 
+def acceptance_checks(data, criteria):
+    """Evaluate complete equalities only. Leave qualified claims for human review."""
+    checks = []
+    for criterion in criteria:
+        match = re.fullmatch(r"([A-Za-z_]\w*(?:\.\w+)*)\s*=\s*(.+)", criterion.strip())
+        if match:
+            path, literal = match.groups()
+            try:
+                expected = json.loads(literal)
+            except ValueError:
+                if re.fullmatch(r"[A-Za-z_][\w-]*", literal):
+                    expected = literal
+                else:
+                    match = None
+            if match:
+                check = check_fields(data, {path: expected})[0]
+                checks.append({**check, "criterion": criterion})
+                continue
+        checks.append(
+            {
+                "criterion": criterion,
+                "status": "unverified",
+                "manual_review_required": True,
+                "passed": False,
+            }
+        )
+    return checks
+
+
 def native_checks(result, declared):
     """Only evaluate explicit field checks. Prose acceptance criteria are for the owner."""
     checks = check_fields(result, {"ok": True})
@@ -168,17 +197,12 @@ def run(target, scenario, view="agentx", example=0, counter=False, arguments=Non
             )
         elif native:
             checks.extend(native_checks(result, seed.get("checks", {})))
-            # The full scenario may describe several tools. Check only explicit
-            # equalities for fields actually returned by this one example.
-            verification = details.get("verification", {})
-            data = result.get("data") or {}
-            for criterion in verification.get("acceptance_criteria", []):
-                if (
-                    re.fullmatch(r"[a-z_]+=(true|false|[0-9]+)", criterion)
-                    and criterion.split("=")[0] in data
-                ):
-                    field, expected = criterion.split("=")
-                    checks.extend(check_fields(data, {field: json.loads(expected)}))
+            verification = details.get("verification") or {}
+            criteria = [
+                *story.get("acceptance_criteria", []),
+                *verification.get("acceptance_criteria", []),
+            ]
+            checks.extend(acceptance_checks(result.get("data"), criteria))
         elif spec["mode"] == "CONTROL_READ_ONLY":
             # Synthetic quota and routing predictions do not apply to a control service.
             checks.append(
