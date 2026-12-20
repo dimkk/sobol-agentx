@@ -42,6 +42,32 @@ Remove expired entries and collect fresh evidence before reporting convergence.
 Include only non-secret configuration and opaque binding identifiers in the
 configuration digest.
 
+For product acceptance, classify each scenario as `user_goal` or
+`technical_operation`. Give each user goal an `expected_outcome` and at least
+one entry in `acceptance_criteria`. Legacy scenarios without a kind remain
+readable but block acceptance. A supported scenario can still be `NOT_RUN`.
+A full contract claiming `PASSED` needs runtime conformance and scenario
+attestations in addition to the evidence summary.
+
+Pin the scenario IDs and component digests before running verification. Pass
+the full contract and trusted records for that release to the SDK.
+
+```python
+from sobol_agentx import accepts_product
+
+ready = accepts_product(
+    contract, goal_scope_id, events, observations,
+    required_scenario_ids={"release_review"},
+    required_components={"reviewer": reviewer_digest, "worker": worker_digest},
+)
+```
+
+Every required goal needs one matching live event and a passing attestation
+with a unique `attestation_id` and the target `runtime_digest`. Use
+`live_acceptance` or `live_paired_eval` for both records. Supply one fresh
+`in_memory_digest` observation per component in scope. The caller verifies
+the origin of the records and selects the current deployment and run.
+
 For [telemetry v2](schemas/telemetry-event.schema.json), use a de-identified
 goal label and distinct opaque performer and verifier IDs. Report unmeasured
 cost or duration as `UNKNOWN`, `NOT_RUN`, or null. Version 1 records remain

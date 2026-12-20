@@ -623,8 +623,8 @@
           "passed": true
         }
       ],
-      "discovery_bytes": 6191,
-      "discovery_token_proxy": 1548,
+      "discovery_bytes": 6473,
+      "discovery_token_proxy": 1619,
       "error_recovery": true,
       "evidence": {
         "decision": "hold",

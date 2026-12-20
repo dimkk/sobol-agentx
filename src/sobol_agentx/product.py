@@ -111,11 +111,13 @@ class ProductVerification:
     evidence: tuple[str, ...] = ()
     comparisons: tuple[EmpiricalComparison, ...] = ()
     runtime_conformance: dict[str, Any] | None = None
+    scenario_attestations: tuple[dict[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
         if self.runtime_conformance is not None:
             validate_runtime(self.runtime_conformance)
             object.__setattr__(self, "runtime_conformance", deepcopy(self.runtime_conformance))
+        object.__setattr__(self, "scenario_attestations", deepcopy(tuple(self.scenario_attestations)))
         _text(self.method)
         if not isinstance(self.comparisons, (list, tuple)) or not all(
             isinstance(c, EmpiricalComparison) for c in self.comparisons
@@ -143,6 +145,8 @@ class ProductVerification:
         data = self._summary()
         if self.runtime_conformance is not None:
             data["runtime_conformance"] = deepcopy(self.runtime_conformance)
+        if self.scenario_attestations:
+            data["scenario_attestations"] = deepcopy(list(self.scenario_attestations))
         if self.comparisons:
             data["comparisons"] = [c.to_dict() for c in self.comparisons]
         return data

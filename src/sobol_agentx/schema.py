@@ -223,6 +223,33 @@ def runtime_blocks_goal(runtime: Mapping[str, Any], goal_scope_id: str, *, now=N
     return runtime["drift_status"] != "CONVERGED" or not 0 <= age < fresh["ttl_seconds"]
 
 
+def matching_observations(observations, goal_scope_id, required_components, *, now=None):
+    """Return fresh process observations covering pinned component digests, or no match."""
+    matched = {}
+    instant = now or datetime.now(UTC)
+    for runtime in observations:
+        try:
+            if runtime_blocks_goal(runtime, goal_scope_id, now=instant):
+                return {}
+        except (ValueError, TypeError, OverflowError):
+            return {}
+        if goal_scope_id not in runtime["goal_scope_ids"]:
+            continue
+        component = runtime["runtime_artifact_id"]
+        if (
+            runtime["attestation_mode"] != "in_memory_digest"
+            or component in matched
+            or runtime["artifact_digest"] == "UNKNOWN"
+            or runtime["config_digest"] == "UNKNOWN"
+        ):
+            return {}
+        matched[component] = runtime
+    for component, digest in required_components.items():
+        if component not in matched or matched[component]["artifact_digest"] != digest:
+            return {}
+    return matched
+
+
 def _semantic_errors(document, schema_id):
     if schema_id == "urn:agentx:schema:agentx-contract:2":
         runtime = document["verification"].get("runtime_conformance")
