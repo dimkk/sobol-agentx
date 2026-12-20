@@ -10,7 +10,8 @@ from .capabilities import AuthPolicy, CallerContext, CapabilityRegistry
 
 ScenarioStatus = Literal["supported", "gated", "unsupported"]
 SCENARIO_STATUSES: frozenset[str] = frozenset({"supported", "gated", "unsupported"})
-SCENARIO_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,47}$")
+SCENARIO_ID_PATTERN = r"^[A-Za-z][A-Za-z0-9_-]{0,47}$"
+SCENARIO_ID_RE = re.compile(r"\A[A-Za-z][A-Za-z0-9_-]{0,47}\Z")
 CAPABILITY_REF_RE = re.compile(r"^[a-z][a-z0-9_]{1,47}$")
 
 
@@ -133,7 +134,7 @@ class Scenario:
             raise ValueError("Expected ScenarioGuidance")
         if not SCENARIO_ID_RE.match(self.id):
             raise ValueError(
-                "Scenario id must match ^[a-z][a-z0-9_-]{1,47}$: " + repr(self.id)
+                "Scenario id must match " + SCENARIO_ID_PATTERN + ": " + repr(self.id)
             )
         self.title = str(self.title).strip()[:120]
         self.human_value = str(self.human_value).strip()[:400]
