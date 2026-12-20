@@ -10,8 +10,12 @@ from sobol_agentx import (
     InMemoryMcpClient,
     capability_is_read_only,
     feedback_tool_name,
+    load_bundled_schema,
     result_structured,
+    validate_document,
+    validate_runtime,
 )
+from sobol_agentx.feedback import BINDINGS
 from sobol_agentx.mcp.protocol import TOOL_DISCOVER, TOOL_REPORT_FEEDBACK, TOOL_SCENARIO_DETAIL
 
 from .remote import (
@@ -103,6 +107,25 @@ class Probe:
         return result
 
 
+def _validate_evidence(catalog):
+    verification = catalog.get("verification") or {}
+    if "runtime_conformance" in verification:
+        validate_runtime(verification["runtime_conformance"])
+    feedback = catalog.get("feedback") or {}
+    fields = (*BINDINGS, "categories")
+    if any(key in feedback for key in fields):
+        rules = load_bundled_schema("agentx-contract.v2")["$defs"]["feedback"]["properties"]
+        for key in fields:
+            if key in feedback and validate_document(feedback[key], rules[key]).errors:
+                raise ValueError(f"Invalid feedback field {key}")
+    events = catalog.get("telemetry_events", [])
+    if not isinstance(events, list) or any(
+        validate_document(event, "telemetry-event").errors for event in events
+    ):
+        raise ValueError("Invalid scenario telemetry")
+    return events
+
+
 def discover(target, view="agentx", *, native_spec=None):
     probe = target if isinstance(target, Probe) else Probe(target, view)
     tools = native_spec["tools"] if native_spec is not None else probe.tools()
@@ -116,6 +139,7 @@ def discover(target, view="agentx", *, native_spec=None):
             probe.record("contract + scenarios", {}, contract, start, True)
         reads = {c["name"] for c in contract["capabilities"] if capability_is_read_only(c)}
         if probe.view == "agentx":
+            _validate_evidence(contract)
             for story in contract["scenarios"]:
                 details = story.get("technical_details") or story
                 examples = details.get("examples") or []
@@ -236,6 +260,7 @@ def discover(target, view="agentx", *, native_spec=None):
         "contract_version": catalog.get("contract_version"),
         "value": catalog.get("value"),
         "verification": catalog.get("verification"),
+        "telemetry_events": _validate_evidence(catalog),
         **{
             key: catalog[key]
             for key in (*PROMPT_FIELDS, *DISPLAY_TEXT_FIELDS, *DISPLAY_MAP_FIELDS)

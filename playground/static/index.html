@@ -1115,8 +1115,20 @@
       const v = spec.verification;
       comparisons(v?.comparisons);
       $("proof").replaceChildren();
+      for (const event of spec.telemetry_events || []) {
+        $("proof").append(detail(
+          (event.scenario_id || event.run_id) + " / " +
+            (event.verified_user_goal_attainment || event.quality_verdict), event,
+        ));
+      }
       if (v) {
         const items = [];
+        const runtime = v.runtime_conformance;
+        if (runtime) {
+          items.push(fact("Runtime", runtime.drift_status),
+            fact("Affected goals", runtime.goal_scope_ids.join(", ")),
+            detail("Runtime evidence", runtime));
+        }
         if (v.status)
           items.push(node("span", "Product evidence · " + v.status, "tag"));
         if (v.method || v.question)
@@ -1177,6 +1189,10 @@
           $(id).replaceChildren();
       }
     }
+    function feedbackBindings(feedback) {
+      const keys = ["goal_scope_id", "runtime_instance_id", "desired_digest", "observed_digest"];
+      return Object.fromEntries(keys.filter(k => feedback[k]).map(k => [k, feedback[k]]));
+    }
     function drawFeedback() {
       const f = spec.feedback;
       const tool = (spec.tools || []).find((t) => t.name === f?.action);
@@ -1191,6 +1207,7 @@
         detail("FeedbackRouter · " + f.action, {
           input: tool.inputSchema,
           receipt: f.receipt,
+          bindings: feedbackBindings(f),
         }),
       );
       if (!f.enabled) return;
@@ -1209,6 +1226,7 @@
           "missing_capability",
           "inefficient_scenario",
           "wrong_boundary",
+          "runtime_drift", "stale_runtime", "acceptance_failure", "degraded_capability", "bypass_detected",
           "other",
         ],
         severity: ["low", "medium", "high", "critical"],
@@ -1216,7 +1234,7 @@
       for (const key of ["category", "severity"]) {
         $(key).replaceChildren();
         const options =
-          tool.inputSchema?.properties?.[key]?.enum || defaults[key];
+          tool.inputSchema?.properties?.[key]?.enum || (key === "category" && f.categories) || defaults[key];
         for (const option of options) $(key).add(new Option(option, option));
       }
       $("send").textContent = live ? "Send live feedback" : "Send sandbox feedback";
@@ -1245,6 +1263,7 @@
       $("send").disabled = true;
       try {
         const body = {
+          ...feedbackBindings(spec.feedback),
           category: $("category").value,
           severity: $("severity").value,
           summary: $("message").value,

@@ -204,12 +204,221 @@
         }
       }
     },
+    "runtime_conformance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runtime_artifact_id",
+        "artifact_digest",
+        "loaded_revision_digest",
+        "schema_version",
+        "config_digest",
+        "attestation_mode",
+        "freshness",
+        "drift_status",
+        "goal_scope_ids",
+        "observed_summary"
+      ],
+      "properties": {
+        "runtime_artifact_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        },
+        "artifact_digest": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        },
+        "loaded_revision_digest": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        },
+        "schema_version": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        },
+        "config_digest": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+          "description": "Digest non-secret configuration and opaque secret binding identifiers only."
+        },
+        "attestation_mode": {
+          "enum": [
+            "in_memory_digest",
+            "boot_file_hash_proxy",
+            "provider_adapter_proxy",
+            "unattested"
+          ]
+        },
+        "freshness": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "observed_at",
+            "ttl_seconds"
+          ],
+          "properties": {
+            "observed_at": {
+              "type": "string",
+              "pattern": "^[0-9T:.-]{19,32}Z$"
+            },
+            "ttl_seconds": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "drift_status": {
+          "enum": [
+            "CONVERGED",
+            "PARTIAL_ROLLOUT",
+            "DRIFT",
+            "STALE",
+            "BYPASS",
+            "UNKNOWN"
+          ]
+        },
+        "goal_scope_ids": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+          }
+        },
+        "observed_summary": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "total_instances",
+            "converged_instances",
+            "anomalous_instances",
+            "instances_truncated"
+          ],
+          "properties": {
+            "total_instances": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "converged_instances": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "anomalous_instances": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "instances_truncated": {
+              "type": "boolean"
+            }
+          }
+        },
+        "dynamic_policy_digest": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        },
+        "secret_binding_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        },
+        "source_ref": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "system",
+            "revision",
+            "uri"
+          ],
+          "properties": {
+            "system": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            },
+            "revision": {
+              "type": "string",
+              "pattern": "\\S",
+              "maxLength": 256
+            },
+            "uri": {
+              "type": "string",
+              "pattern": "\\S",
+              "maxLength": 256
+            }
+          }
+        },
+        "scope_relevance": {
+          "enum": [
+            "direct",
+            "dependency"
+          ]
+        },
+        "bounded_exceptions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "owner",
+              "reason",
+              "expires_at"
+            ],
+            "properties": {
+              "owner": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+              },
+              "reason": {
+                "type": "string",
+                "pattern": "\\S",
+                "maxLength": 256
+              },
+              "expires_at": {
+                "type": "string",
+                "pattern": "^[0-9T:.-]{19,32}Z$"
+              }
+            }
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "drift_status": {
+            "const": "CONVERGED"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "bounded_exceptions": {
+            "maxItems": 0
+          },
+          "attestation_mode": {
+            "not": {
+              "const": "unattested"
+            }
+          },
+          "observed_summary": {
+            "properties": {
+              "anomalous_instances": {
+                "const": 0
+              },
+              "total_instances": {
+                "minimum": 1
+              }
+            }
+          }
+        }
+      }
+    },
     "verification": {
       "type": "object",
       "description": "Primary criterion: verified user goal attainment (independent check against the user's intended outcome and criteria, not merely tool success status or token savings). Optional secondary dimensions capture quality, user effort, speed, and cost without masking failures.",
       "additionalProperties": false,
       "required": ["method", "criteria", "status", "evidence"],
       "properties": {
+        "runtime_conformance": {
+          "$ref": "#/$defs/runtime_conformance"
+        },
         "method": {"$ref": "#/$defs/text"},
         "criteria": {
           "type": "array",
@@ -460,6 +669,41 @@
         "enabled": {"type": "boolean"},
         "tool_name": {"$ref": "#/$defs/capabilityName"},
         "action": {"$ref": "#/$defs/capabilityName", "description": "When present, must equal tool_name."},
+        "categories": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "bug",
+              "unclear_contract",
+              "missing_capability",
+              "inefficient_scenario",
+              "wrong_boundary",
+              "other",
+              "runtime_drift",
+              "stale_runtime",
+              "acceptance_failure",
+              "degraded_capability",
+              "bypass_detected"
+            ]
+          }
+        },
+        "observed_digest": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        },
+        "desired_digest": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        },
+        "runtime_instance_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        },
+        "goal_scope_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        },
         "auto_report_on_run": {"type": "boolean"},
         "receipt": {"$ref": "#/$defs/feedbackReceipt"},
         "sink": {"type": "string"},

@@ -25,6 +25,31 @@ Traditional software connects `Human <-> Product`, where a person reads UI label
 
 **Product-neutral by design:** AgentX has **zero mandatory dependency on Sobol, Matryoshka, or Shadow Pacer**. Any Python, Go, or HTTP/MCP product can implement the AgentX v2 contract and connect to Explorer.
 
+### Runtime evidence in Verification and Feedback
+
+Use `ProductVerification(runtime_conformance=..., ...)` to publish an observation.
+List the exact goals that depend on the component in `goal_scope_ids`, including
+indirect dependencies. The compact index carries only drift status and freshness
+alongside the existing verification summary. Fetch the full observation before
+making a decision about a specific goal.
+
+Call `event.accepts_goal(goal_scope_id, observations)` with all relevant observations.
+The event must identify that goal and record independent live acceptance. Drift
+on a component shared by A and B blocks both. Drift scoped only to A leaves B
+unaffected. The SDK evaluates the observation time in UTC and treats the TTL
+boundary as expired. Only current exceptions belong in `bounded_exceptions`.
+Remove expired entries and collect fresh evidence before reporting convergence.
+Include only non-secret configuration and opaque binding identifiers in the
+configuration digest.
+
+For [telemetry v2](schemas/telemetry-event.schema.json), use a de-identified
+goal label and distinct opaque performer and verifier IDs. Report unmeasured
+cost or duration as `UNKNOWN`, `NOT_RUN`, or null. Version 1 records remain
+readable. Explorer accepts optional `telemetry_events` alongside the discovery
+catalog and displays them within Verification. Feedback can identify the
+affected goal, instance, and desired and observed digests. See the
+[executable examples](tests/test_runtime_evidence.py).
+
 ## Real-World Scenarios & Products
 
 | Product | Mode | What it demonstrates |

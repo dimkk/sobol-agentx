@@ -1,6 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:agentx:schema:telemetry-event:1",
+  "$id": "urn:agentx:schema:telemetry-event:2",
+  "$defs": {
+    "measurement": {
+      "anyOf": [{"type": "number", "minimum": 0}, {"enum": ["UNKNOWN", "NOT_RUN", null]}]
+    },
+    "count": {
+      "anyOf": [{"type": "integer", "minimum": 0}, {"enum": ["UNKNOWN", "NOT_RUN", null]}]
+    }
+  },
   "title": "AgentX Telemetry Event",
   "description": "De-identified JSONL run record with fail-closed NOT_RUN to NOT_EVALUATED semantics and honest reasoning effort attribution.",
   "type": "object",
@@ -21,7 +29,148 @@
   ],
   "properties": {
     "event_version": {
-      "const": 1
+      "enum": [1, 2]
+    },
+    "goal_scope_id": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$"},
+    "goal_summary": {
+      "type": "string",
+      "pattern": "\\S",
+      "maxLength": 256,
+      "description": "De-identified goal label only. Exclude raw prompts and personal data."
+    },
+    "verified_user_goal_attainment": {
+      "enum": [
+        "PASSED",
+        "FAILED",
+        "PARTIAL",
+        "NOT_RUN",
+        "UNKNOWN"
+      ]
+    },
+    "independent_acceptance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "verifier_role",
+        "verifier_id",
+        "performer_id",
+        "self_acceptance_blocked"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "ACCEPTED",
+            "REJECTED",
+            "NOT_EVALUATED",
+            "NOT_APPLICABLE"
+          ]
+        },
+        "verifier_role": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        },
+        "verifier_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        },
+        "performer_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        },
+        "self_acceptance_blocked": {
+          "const": true
+        }
+      }
+    },
+    "duration_ms": {"$ref": "#/$defs/measurement"},
+    "quality": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "score": {"$ref": "#/$defs/measurement"},
+        "defects_count": {"$ref": "#/$defs/count"}
+      }
+    },
+    "user_effort": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "turns_count": {"$ref": "#/$defs/count"},
+        "manual_interventions": {"$ref": "#/$defs/count"},
+        "clarification_count": {"$ref": "#/$defs/count"}
+      }
+    },
+    "runtime_provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runtime_artifact_id",
+        "artifact_digest"
+      ],
+      "properties": {
+        "runtime_artifact_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        },
+        "artifact_digest": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        },
+        "loaded_revision_digest": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        },
+        "config_digest": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        },
+        "source_ref": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "system",
+            "revision",
+            "uri"
+          ],
+          "properties": {
+            "system": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            },
+            "revision": {
+              "type": "string",
+              "pattern": "\\S",
+              "maxLength": 256
+            },
+            "uri": {
+              "type": "string",
+              "pattern": "\\S",
+              "maxLength": 256
+            }
+          }
+        }
+      }
+    },
+    "baseline_cohort": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "evidence_class": {
+      "enum": [
+        "live_paired_eval",
+        "live_acceptance",
+        "sandbox_diagnostic"
+      ]
     },
     "run_id": {
       "type": "string",
@@ -29,7 +178,7 @@
     },
     "scenario_id": {
       "type": "string",
-      "pattern": "^[A-Za-z][A-Za-z0-9_-]{1,15}$"
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,47}$"
     },
     "run_status": {
       "enum": ["RUN", "NOT_RUN"]
@@ -74,10 +223,7 @@
         }
       }
     },
-    "task_cost_usd": {
-      "type": "number",
-      "minimum": 0
-    },
+    "task_cost_usd": {"$ref": "#/$defs/measurement"},
     "iar": {
       "type": ["number", "null"],
       "minimum": 0,
@@ -90,12 +236,38 @@
   "allOf": [
     {
       "if": {
+        "required": ["independent_acceptance"],
+        "properties": {"independent_acceptance": {"properties": {"status": {"const": "ACCEPTED"}}}}
+      },
+      "then": {
+        "required": ["verified_user_goal_attainment"],
+        "properties": {"verified_user_goal_attainment": {"const": "PASSED"}}
+      }
+    },
+    {
+      "if": {"properties": {"event_version": {"const": 2}}},
+      "then": {"required": ["scenario_id", "goal_summary", "verified_user_goal_attainment", "evidence_class"]}
+    },
+    {
+      "if": {"required": ["verified_user_goal_attainment"], "properties": {"verified_user_goal_attainment": {"const": "PASSED"}}},
+      "then": {
+        "required": ["independent_acceptance"],
+        "properties": {
+          "independent_acceptance": {"properties": {"status": {"const": "ACCEPTED"}}},
+          "quality_verdict": {"const": "PASS"},
+          "false_success": {"const": false}
+        }
+      }
+    },
+    {
+      "if": {
         "properties": {"run_status": {"const": "NOT_RUN"}},
         "required": ["run_status"]
       },
       "then": {
         "properties": {
-          "quality_verdict": {"const": "NOT_EVALUATED"}
+          "quality_verdict": {"const": "NOT_EVALUATED"},
+          "verified_user_goal_attainment": {"enum": ["NOT_RUN", "UNKNOWN"]}
         }
       }
     },
@@ -112,7 +284,8 @@
     },
     {
       "if": {
-        "properties": {"quality_verdict": {"const": "NOT_EVALUATED"}},
+        "properties": {"quality_verdict": {"const": "NOT_EVALUATED"},
+          "verified_user_goal_attainment": {"enum": ["NOT_RUN", "UNKNOWN"]}},
         "required": ["quality_verdict"]
       },
       "then": {

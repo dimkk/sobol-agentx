@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
+
+from .schema import validate_runtime
 
 
 def _text(value: str) -> None:
@@ -107,8 +110,12 @@ class ProductVerification:
     status: Literal["NOT_RUN", "PASSED", "FAILED"] = "NOT_RUN"
     evidence: tuple[str, ...] = ()
     comparisons: tuple[EmpiricalComparison, ...] = ()
+    runtime_conformance: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
+        if self.runtime_conformance is not None:
+            validate_runtime(self.runtime_conformance)
+            object.__setattr__(self, "runtime_conformance", deepcopy(self.runtime_conformance))
         _text(self.method)
         if not isinstance(self.comparisons, (list, tuple)) or not all(
             isinstance(c, EmpiricalComparison) for c in self.comparisons
@@ -133,16 +140,25 @@ class ProductVerification:
             raise ValueError("PASSED and FAILED require evidence. NOT_RUN excludes evidence.")
 
     def to_dict(self) -> dict[str, Any]:
-        data = self.index_summary()
+        data = self._summary()
+        if self.runtime_conformance is not None:
+            data["runtime_conformance"] = deepcopy(self.runtime_conformance)
         if self.comparisons:
             data["comparisons"] = [c.to_dict() for c in self.comparisons]
         return data
 
-    def index_summary(self) -> dict[str, Any]:
-        """Keep the original v2 schema and byte budget independent of run count."""
+    def _summary(self) -> dict[str, Any]:
         return {
             "method": self.method,
             "criteria": list(self.criteria),
             "status": self.status,
             "evidence": list(self.evidence),
         }
+
+    def index_summary(self) -> dict[str, Any]:
+        """Keep the compact summary independent of instance count."""
+        data = self._summary()
+        if self.runtime_conformance is not None:
+            data["drift_status"] = self.runtime_conformance["drift_status"]
+            data["freshness"] = deepcopy(self.runtime_conformance["freshness"])
+        return data

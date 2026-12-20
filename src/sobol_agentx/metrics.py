@@ -8,10 +8,12 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from .schema import runtime_blocks_goal, validate_document
+
 Outcome = Literal["accepted", "rejected", "not_run"]
 
 _RUN_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{8,64}$")
-_SCENARIO_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{1,15}$")
+_SCENARIO_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,47}$")
 _EFFORT_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 _EFFORT_ACTUAL_RE = re.compile(r"^([a-z][a-z0-9_-]{0,31}|not_supported)$")
 _WORKLOAD_GRADES: frozenset[str] = frozenset({"LOW", "MID", "HIGH"})
@@ -68,14 +70,23 @@ class TelemetryEvent:
     effort_supported: bool = False
     effort_actual: str = "not_supported"
     tokens: Tokens | Mapping[str, Any] = field(default_factory=Tokens)
-    task_cost_usd: float = 0.0
+    task_cost_usd: float | Literal["UNKNOWN", "NOT_RUN"] | None = None
     iar: float | None = None
     false_success: bool | None = None
     scenario_id: str | None = None
     event_version: int = 1
+    goal_scope_id: str | None = None
+    goal_summary: str | None = None
+    verified_user_goal_attainment: str | None = None
+    independent_acceptance: dict[str, Any] | None = None
+    duration_ms: float | str | None = None
+    quality: dict[str, Any] | None = None
+    user_effort: dict[str, Any] | None = None
+    runtime_provenance: dict[str, Any] | None = None
+    baseline_cohort: str | None = None
+    evidence_class: str | None = None
 
     def __post_init__(self) -> None:
-        self.event_version = 1
         if not _RUN_ID_RE.match(str(self.run_id)):
             raise ValueError("run_id must match ^[A-Za-z0-9._:-]{8,64}$")
         if self.run_status not in {"RUN", "NOT_RUN"}:
@@ -111,11 +122,21 @@ class TelemetryEvent:
             raise ValueError(f"Unsupported quality_verdict: {self.quality_verdict!r}")
         if not isinstance(self.tokens, Tokens):
             self.tokens = Tokens.from_dict(dict(self.tokens))
-        self.task_cost_usd = float(self.task_cost_usd)
-        if self.task_cost_usd < 0:
-            raise ValueError("task_cost_usd must be >= 0")
         if self.scenario_id is not None and not _SCENARIO_ID_RE.match(str(self.scenario_id)):
-            raise ValueError("scenario_id must match ^[A-Za-z][A-Za-z0-9_-]{1,15}$")
+            raise ValueError("scenario_id must match ^[A-Za-z][A-Za-z0-9_-]{0,47}$")
+        errors = validate_document(self.to_dict(), "telemetry-event").errors
+        if errors:
+            raise ValueError(f"Invalid telemetry field {errors[0].field_path}")
+
+    def accepts_goal(self, goal_scope_id: str, observations=(), *, now=None) -> bool:
+        """Require a verified outcome and fresh evidence for every relevant component."""
+        return (
+            self.verified_user_goal_attainment == "PASSED"
+            and self.evidence_class in {"live_paired_eval", "live_acceptance"}
+            and self.goal_scope_id == goal_scope_id
+            and not validate_document(self.to_dict(), "telemetry-event").errors
+            and not any(runtime_blocks_goal(r, goal_scope_id, now=now) for r in observations)
+        )
 
     @classmethod
     def not_run(
@@ -161,10 +182,18 @@ class TelemetryEvent:
                 "false_success": self.false_success,
             }
         )
+        for name in _PRODUCT_FIELDS:
+            value = getattr(self, name)
+            if value is not None or (name == "baseline_cohort" and self.event_version == 2):
+                data[name] = value
         return data
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> TelemetryEvent:
+        if data.get("event_version") == 2:
+            errors = validate_document(dict(data), "telemetry-event").errors
+            if errors:
+                raise ValueError(f"Invalid telemetry field {errors[0].field_path}")
         return cls(
             run_id=str(data["run_id"]),
             run_status=data.get("run_status", "NOT_RUN"),
@@ -174,11 +203,20 @@ class TelemetryEvent:
             effort_supported=bool(data.get("effort_supported", False)),
             effort_actual=data.get("effort_actual", "not_supported"),
             tokens=Tokens.from_dict(data.get("tokens")),
-            task_cost_usd=float(data.get("task_cost_usd", 0.0)),
+            task_cost_usd=data.get("task_cost_usd"),
+            event_version=data.get("event_version", 1),
+            **{name: data.get(name) for name in _PRODUCT_FIELDS},
             iar=data.get("iar"),
             false_success=data.get("false_success"),
             scenario_id=data.get("scenario_id"),
         )
+
+
+_PRODUCT_FIELDS = (
+    "goal_scope_id", "goal_summary", "verified_user_goal_attainment", "independent_acceptance",
+    "duration_ms", "quality", "user_effort", "runtime_provenance", "baseline_cohort",
+    "evidence_class",
+)
 
 
 def percentile(values: Iterable[float], q: float) -> float | None:

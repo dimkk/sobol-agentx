@@ -13,7 +13,7 @@ from .capabilities import (
     CapabilityRegistry,
 )
 from .errors import AgentXError, ErrorEnvelope, ErrorItem, ProblemDetail, make_problem
-from .feedback import FeedbackRouter, FeedbackSink
+from .feedback import CATEGORIES, FeedbackRouter, FeedbackSink
 from .graphql import GraphQLAdapter
 from .lifecycle import (
     BudgetGuard,
@@ -352,6 +352,7 @@ class AgentXApp:
                 "action": TOOL_REPORT_FEEDBACK,
                 "enabled": self.feedback_router.enabled,
                 "auto_report_on_run": False,
+                "categories": sorted(CATEGORIES),
                 "receipt": {
                     "receipt_id": "string",
                     "recorded": "boolean",
