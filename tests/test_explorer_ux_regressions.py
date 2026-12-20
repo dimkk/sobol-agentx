@@ -1,0 +1,231 @@
+"""Regression checks for Explorer dogfooding UX fixes."""
+
+from __future__ import annotations
+
+import json
+import secrets
+import shutil
+import subprocess
+import threading
+from http.client import HTTPConnection
+from pathlib import Path
+
+import pytest
+from playground.discovery import ROOT
+from playground.server import serve
+
+
+def _get(port: int, path: str, *, cookie: str | None = None):
+    conn = HTTPConnection("127.0.0.1", port, timeout=5)
+    headers = {"Host": f"127.0.0.1:{port}"}
+    if cookie:
+        headers["Cookie"] = cookie
+    try:
+        conn.request("GET", path, headers=headers)
+        response = conn.getresponse()
+        body = response.read()
+        return response, body
+    finally:
+        conn.close()
+
+
+def _post(port: int, path: str, body: dict, *, token: str | None = None, cookie: str | None = None):
+    conn = HTTPConnection("127.0.0.1", port, timeout=5)
+    headers = {
+        "Host": f"127.0.0.1:{port}",
+        "Content-Type": "application/json",
+    }
+    if token:
+        headers["X-AgentX-Token"] = token
+    if cookie:
+        headers["Cookie"] = cookie
+    try:
+        conn.request("POST", path, json.dumps(body), headers)
+        response = conn.getresponse()
+        raw = response.read()
+        return response, raw
+    finally:
+        conn.close()
+
+
+def _running(server):
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+    )
+    thread.start()
+    return thread
+
+
+def test_explorer_cookie_session_mode_hides_token_input_and_keeps_cookie_auth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("AGENTX_EXPLORER_TOKEN", raising=False)
+    server = serve(host="127.0.0.1", port=0)
+    thread = _running(server)
+    try:
+        response, raw = _get(server.server_port, "/")
+        body = raw.decode("utf-8")
+        assert response.status == 200
+        assert server.session_token not in body
+        cookie_header = response.getheader("Set-Cookie")
+        assert cookie_header is not None
+        assert "HttpOnly" in cookie_header
+        assert "SameSite=Strict" in cookie_header
+
+        session_response, session_raw = _get(server.server_port, "/api/session")
+        assert session_response.status == 200
+        assert json.loads(session_raw) == {"token_required": False}
+        assert server.session_token not in session_raw.decode("utf-8")
+
+        # The token input is hidden until the server reports it is required.
+        assert 'id="apiTokenLabel" hidden' in body
+        assert 'id="sessionNote"' in body
+        assert 'await api("/api/session")' in body
+
+        # The local session cookie still authorizes state-changing requests.
+        response, raw = _post(
+            server.server_port,
+            "/api/products/quickstart_release_gate/reset",
+            {},
+            cookie=cookie_header.split(";", 1)[0],
+        )
+        assert response.status == 200
+        assert json.loads(raw)["reset"] is True
+
+        # A request without cookie or header still fails closed with no token leak.
+        response, raw = _post(
+            server.server_port, "/api/products/quickstart_release_gate/reset", {}
+        )
+        assert response.status == 401
+        assert server.session_token not in raw.decode("utf-8")
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+
+
+def test_explorer_configured_token_mode_reports_required_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = secrets.token_urlsafe(24)
+    monkeypatch.setenv("AGENTX_EXPLORER_TOKEN", token)
+    server = serve(host="127.0.0.1", port=0)
+    thread = _running(server)
+    try:
+        response, raw = _get(server.server_port, "/")
+        assert response.status == 200
+        assert token not in raw.decode("utf-8")
+
+        session_response, session_raw = _get(server.server_port, "/api/session")
+        assert session_response.status == 200
+        assert json.loads(session_raw) == {"token_required": True}
+        assert token not in session_raw.decode("utf-8")
+
+        response, _ = _post(server.server_port, "/api/products/quickstart_release_gate/reset", {})
+        assert response.status == 401
+        response, _ = _post(
+            server.server_port,
+            "/api/products/quickstart_release_gate/reset",
+            {},
+            token="wrong-token-value-123456",
+        )
+        assert response.status == 401
+        response, raw = _post(
+            server.server_port,
+            "/api/products/quickstart_release_gate/reset",
+            {},
+            token=token,
+        )
+        assert response.status == 200
+        assert json.loads(raw)["reset"] is True
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+
+
+def test_explorer_ux_markup_contracts() -> None:
+    html = (ROOT / "playground/static/index.html").read_text(encoding="utf-8")
+    assert "innerHTML" not in html and "eval(" not in html
+
+    # Tool count follows rendered capability rows instead of baseline tool length.
+    assert "let renderedTools = 0;" in html
+    assert '$("toolCount").textContent =' in html
+    tool_count_block = html.split('$("toolCount").textContent =')[1].split(";", 1)[0]
+    assert "renderedTools" in tool_count_block
+    assert "baseline?.tools" not in tool_count_block
+
+    # Expected-denial counterexamples get a distinct badge and hide success criteria.
+    assert "Expected denial verified" in html
+    assert "verifiedDenial ? \"denial\"" in html
+    assert ".denial {" in html
+    assert "criteriaBox.hidden = true;" in html
+    assert "function denialStatus(r)" in html
+    assert "[401, 403, 409, 422]" in html
+
+    # Acceptance criteria and recovery hints are deduplicated.
+    assert "uniqueStrings(v.criteria || v.acceptance_criteria || [])" in html
+    assert "uniqueStrings(criteriaList)" in html
+    assert "uniqueStrings(r.result.recovery_hints)" in html
+    assert "uniqueStrings(s.response.recovery_hints)" in html
+
+    # Summary rows keep top-level counts and preview array entries.
+    assert 'k === "counts"' in html
+    assert "v.slice(0, 3).map(previewItem)" in html
+    assert "facts.slice(0, 7)" in html
+    assert "function previewItem(item)" in html
+
+    # Feedback shows the scenario id attached to native reports and value is not repeated.
+    assert 'id="feedbackScenarioLabel"' in html
+    assert "function updateFeedbackScenario()" in html
+    assert '$("feedbackScenario").value = attached' in html
+    assert "summary !== outcomeText" in html
+
+
+def test_explorer_js_helpers_unique_strings_and_denial_status() -> None:
+    html = (ROOT / "playground/static/index.html").read_text(encoding="utf-8")
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is needed to exercise the Explorer helpers")
+    helpers = html[
+        html.index("function uniqueStrings(") : html.index("function gateReason(")
+    ]
+    script = (
+        helpers
+        + """
+    console.log(JSON.stringify({
+      unique: uniqueStrings(["a", "a", "b", null, undefined, "b"]),
+      denial422: denialStatus({passed: true, result: {ok: false, status: 422}}),
+      denial403: denialStatus({passed: true, result: {ok: false, status: 403}}),
+      denial401: denialStatus({passed: true, result: {ok: false, status: 401}}),
+      denial409: denialStatus({passed: true, result: {ok: false, status: 409}}),
+      success: denialStatus({passed: true, result: {ok: true, status: 200}}),
+      badStatus: denialStatus({passed: true, result: {ok: false, status: 400}}),
+      previewName: previewItem({name: "n", title: "t", id: "i", status: "s"}),
+      previewTitle: previewItem({title: "t", id: "i", status: "s"}),
+      previewId: previewItem({id: "i", status: "s"}),
+      previewStatus: previewItem({status: "s"}),
+    }));
+    """
+    )
+    output = subprocess.run(
+        [node, "-e", script],
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+    )
+    result = json.loads(output.stdout)
+    assert result == {
+        "unique": ["a", "b"],
+        "denial422": 422,
+        "denial403": 403,
+        "denial401": 401,
+        "denial409": 409,
+        "success": 0,
+        "badStatus": 0,
+        "previewName": "n",
+        "previewTitle": "t",
+        "previewId": "i",
+        "previewStatus": "s",
+    }
