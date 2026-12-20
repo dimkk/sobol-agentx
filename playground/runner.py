@@ -5,8 +5,8 @@ import re
 
 from sobol_agentx import InMemoryMcpClient, McpServer, capability_is_read_only
 
-from .discovery import TOOL_REPORT_FEEDBACK, Probe, discover
-from .remote import RemoteAgentXMcpClient
+from .discovery import SANDBOX, TOOL_REPORT_FEEDBACK, Probe, discover
+from .remote import NATIVE, RemoteAgentXMcpClient
 
 SPECIAL_LITERALS = {"True": True, "False": False, "None": None, "$present": "$present"}
 
@@ -69,6 +69,7 @@ def acceptance_checks(data, criteria, seen=None):
         checks.append(
             {
                 "criterion": criterion,
+                "code": "UNVERIFIED_TEXT_CRITERION",
                 "status": "unverified",
                 "manual_review_required": True,
                 "passed": False,
@@ -262,8 +263,12 @@ def run(target, scenario, view="agentx", example=0, counter=False, arguments=Non
                 "severity": "low",
             },
         )
+    mode = spec["mode"]
+    if native and mode == SANDBOX:
+        # A live native backend must never be labelled as deterministic sandbox data.
+        mode = NATIVE
     return {
-        "mode": spec["mode"],
+        "mode": mode,
         "view": view,
         "scenario": scenario,
         "passed": passed,

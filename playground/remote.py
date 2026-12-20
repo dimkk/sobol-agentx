@@ -1,9 +1,17 @@
-"""Startup-bound native AgentX transport. The browser never supplies a destination."""
+"""Startup-bound native AgentX transport. The browser never supplies a destination.
+
+The destination stays fixed, while the bearer token is re-read on every request
+from ``<TOKEN_ENV>_FILE`` (preferred) or ``<TOKEN_ENV>`` so rotation does not
+need a process restart. Neither the token nor the token file path is ever put
+into error messages or logs.
+"""
 
 import json
 import os
 import re
+import stat
 from http.client import HTTPException
+from urllib.parse import quote
 
 from sobol_agentx import capability_is_read_only, feedback_tool_name
 from sobol_agentx.mcp.protocol import TOOL_REPORT_FEEDBACK
@@ -29,15 +37,82 @@ class BackendUnavailable(Exception):
     """No usable native response. Never forward the underlying transport error."""
 
 
+_MAX_TOKEN_BYTES = 4096
+_FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+
+def _is_link_or_reparse(info) -> bool:
+    """Detect POSIX symlinks and Windows symlinks/reparse points in a stat result."""
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    return bool(getattr(info, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _safe_token_path(path: str) -> bool:
+    """Fail closed on symlinks or Windows reparse points in target or parents."""
+    if os.path.islink(path):
+        return False
+    try:
+        target = os.lstat(path)
+    except OSError:
+        return False
+    if _is_link_or_reparse(target) or not stat.S_ISREG(target.st_mode):
+        return False
+    # On Windows os.O_NOFOLLOW is 0, so junctions/reparse points in ancestor
+    # directories could redirect the open as well. Reject them explicitly.
+    current = os.path.abspath(path)
+    while True:
+        parent = os.path.dirname(current)
+        if not parent or parent == current:
+            break
+        try:
+            parent_info = os.lstat(parent)
+        except OSError:
+            return False
+        if _is_link_or_reparse(parent_info) or not stat.S_ISDIR(parent_info.st_mode):
+            return False
+        current = parent
+    return True
+
+
+def _read_token_file(path):
+    """Read a bearer token from a regular, non-symlink, bounded-size file."""
+    if not isinstance(path, str) or not path.strip():
+        return ""
+    if not _safe_token_path(path):
+        return ""
+    try:
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags)
+    except OSError:
+        return ""
+    try:
+        info = os.fstat(fd)
+        if (
+            _is_link_or_reparse(info)
+            or not stat.S_ISREG(info.st_mode)
+            or info.st_size > _MAX_TOKEN_BYTES
+        ):
+            return ""
+        raw = os.read(fd, _MAX_TOKEN_BYTES + 1)
+    except OSError:
+        return ""
+    finally:
+        os.close(fd)
+    if len(raw) > _MAX_TOKEN_BYTES:
+        return ""
+    try:
+        return raw.decode("ascii").strip("\r\n")
+    except UnicodeDecodeError:
+        return ""
+
+
 def _valid_label_map(value, max_len):
     return (
         isinstance(value, dict)
         and len(value) <= 64
         and all(
-            isinstance(k, str)
-            and 0 < len(k) <= 100
-            and isinstance(v, str)
-            and len(v) <= max_len
+            isinstance(k, str) and 0 < len(k) <= 100 and isinstance(v, str) and len(v) <= max_len
             for k, v in value.items()
         )
     )
@@ -65,24 +140,75 @@ class RemoteAgentXMcpClient:
         ):
             raise ValueError("Invalid route prefix")
         self._token_env = token_env
-        self._token = os.environ.get(token_env, "")
+        self._token = ""
+        self._recent_tokens = []
+        try:
+            self._refresh_token()
+        except BackendUnavailable:
+            pass
         self._route_prefix = route_prefix if route_prefix.endswith("/") else route_prefix + "/"
         self.product_id = product_id
         self.display_name = display_name
 
-    def check_public(self, value):
-        # Exclude reflected credentials, including JSON escapes and object keys.
-        encoded = json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
-        if self._token and json.dumps(self._token)[1:-1].encode() in encoded:
+    def _current_token(self):
+        path = os.environ.get(self._token_env + "_FILE", "")
+        if path:
+            # A configured token file fails closed when unreadable or empty;
+            # never fall back to a stale token or the plain environment value.
+            token = _read_token_file(path)
+            if not re.fullmatch(r"[!-~]{1,4096}", token):
+                raise BackendUnavailable
+            return token
+        return os.environ.get(self._token_env, "")
+
+    def _refresh_token(self):
+        token = self._current_token()
+        if token == "":
+            # An unset token env var keeps the last known token instead of
+            # failing every subsequent request after a transient env removal.
+            if self._token:
+                return self._token
             raise BackendUnavailable
+        if not re.fullmatch(r"[!-~]{1,4096}", token):
+            raise BackendUnavailable
+        self._token = token
+        if token not in self._recent_tokens:
+            self._recent_tokens.append(token)
+            if len(self._recent_tokens) > 8:
+                del self._recent_tokens[:-8]
+        return token
+
+    def _sensitive_tokens(self):
+        tokens = list(self._recent_tokens)
+        if self._token and self._token not in tokens:
+            tokens.append(self._token)
+        try:
+            candidate = self._current_token()
+        except BackendUnavailable:
+            candidate = ""
+        if candidate and candidate not in tokens:
+            tokens.append(candidate)
+        return [t for t in tokens if re.fullmatch(r"[!-~]{1,4096}", t)]
+
+    def check_public(self, value):
+        # Exclude reflected credentials (current and recently rotated), including
+        # JSON escapes, URL encoding and object keys.
+        encoded = json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
+        for token in self._sensitive_tokens():
+            forms = {
+                json.dumps(token)[1:-1].encode(),
+                token.encode(),
+                quote(token, safe="").encode(),
+            }
+            if any(form in encoded for form in forms):
+                raise BackendUnavailable
 
     def _request(self, route, payload=None):
-        if not re.fullmatch(r"[!-~]+", self._token):
-            raise BackendUnavailable
+        token = self._refresh_token()
         # HTTPConnection connects to a numeric address, ignores proxy settings
         # and never follows a redirect. Do not copy any browser headers.
         conn = self._connection(self._host, self._port, timeout=5)
-        headers = {"Authorization": "Bearer " + self._token, "Accept": "application/json"}
+        headers = {"Authorization": "Bearer " + token, "Accept": "application/json"}
         try:
             body = None
             if payload is not None:

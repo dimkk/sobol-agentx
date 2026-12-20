@@ -260,7 +260,9 @@ def test_health_is_local_and_secret_free(backend, monkeypatch, required):
     token = secrets.token_hex(16) if required else None
     with running(serve(port=0, shadowpacer_url=backend.url, api_token=token)) as server:
         listed = request(server, "/api/products")
-        assert next(p for p in listed if p["id"] == "shadowpacer_live")["last_discovery_mode"] is None
+        assert (
+            next(p for p in listed if p["id"] == "shadowpacer_live")["last_discovery_mode"] is None
+        )
         expected = {"status": "ok", "products_count": len(listed), "token_required": required}
         assert json.loads(request(server, "/health")) == expected
         assert request(server, "/api/health") == expected
@@ -309,6 +311,7 @@ def test_native_scenario_criteria(backend):
     assert report["checks"][-2:] == [
         {
             "criterion": text,
+            "code": "UNVERIFIED_TEXT_CRITERION",
             "status": "unverified",
             "manual_review_required": True,
             "passed": False,
@@ -770,9 +773,7 @@ def test_multi_live_product_registry_and_env(backend, monkeypatch):
             assert sp_spec["mode"] == "LIVE_NATIVE_AGENTX"
             assert mk_spec["mode"] == "LIVE_NATIVE_AGENTX"
             assert mk_spec["scenarios"][0]["id"] == "MK-01"
-            mk_report = request(
-                server, "/api/products/matryoshka_live/run", {"scenario": "MK-01"}
-            )
+            mk_report = request(server, "/api/products/matryoshka_live/run", {"scenario": "MK-01"})
             assert mk_report["passed"] and mk_report["receipt"] is None
             assert not any(path == "feedback" for _, path, _ in second.calls)
 
