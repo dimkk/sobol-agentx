@@ -388,6 +388,37 @@ def extract_from_bundled_examples(
     return records
 
 
+def _record_dedup_key(record: VerificationEvidenceRecord) -> tuple[str, str, str, str]:
+    payload = record.to_dict()
+    payload.pop("source_ref", None)
+    return (
+        record.product_id,
+        record.evidence_class,
+        record.scenario_id,
+        _canonical_digest(payload),
+    )
+
+
+def deduplicate_records(
+    records: Sequence[VerificationEvidenceRecord],
+) -> list[VerificationEvidenceRecord]:
+    """Drop duplicate records while preserving first-seen order.
+
+    Two records are duplicates when they describe the same product, evidence
+    class and scenario with an identical canonical payload (ignoring the
+    provenance label in ``source_ref``).
+    """
+    seen: set[tuple[str, str, str, str]] = set()
+    unique: list[VerificationEvidenceRecord] = []
+    for record in records:
+        key = _record_dedup_key(record)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(record)
+    return unique
+
+
 def build_live_outcome_summary(
     records: Sequence[VerificationEvidenceRecord],
 ) -> list[dict[str, Any]]:
@@ -592,6 +623,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         records.extend(extract_from_json_file(path))
     if args.include_bundled_examples:
         records.extend(extract_from_bundled_examples(args.products))
+    records = deduplicate_records(records)
 
     summary = summarize_evidence(records)
     md_text = render_markdown_summary(summary)
