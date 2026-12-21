@@ -251,6 +251,14 @@ def _scenario_detail(scenario: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+class _CheckedJsonlFileFeedbackSink(JsonlFileFeedbackSink):
+    """JSONL sink that re-validates the path on every append (TOCTOU guard)."""
+
+    def write(self, event) -> None:
+        check_no_link_components(self.path, label="Feedback path")
+        super().write(event)
+
+
 class ContractBundleClient:
     """Read-only MCP-like client exposing a validated contract snapshot."""
 
@@ -281,7 +289,7 @@ class ContractBundleClient:
         self.source_sha256 = self.bundle["source_sha256"]
         self._feedback_router: FeedbackRouter | None = None
         if feedback_path is not None:
-            sink = JsonlFileFeedbackSink(str(feedback_path))
+            sink = _CheckedJsonlFileFeedbackSink(str(feedback_path))
             version = self.contract.get("version") or self.contract.get("product_version") or "0.0.0"
             self._feedback_router = FeedbackRouter(sink, product_version=str(version))
 

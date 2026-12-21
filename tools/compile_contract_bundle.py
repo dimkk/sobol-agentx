@@ -84,6 +84,12 @@ def compile_bundle(
                 f"(line {line + 1}, column {column + 1})"
             ) from None
         raise ValueError("Contract source must be valid YAML") from None
+    except Exception:
+        # Constructor errors (ValueError/TypeError/OverflowError) can embed raw
+        # source scalars in str(exc); never echo them back to callers.
+        raise ValueError(
+            "invalid YAML document: scalar construction error"
+        ) from None
     if not isinstance(source_contract, dict):
         raise ValueError("Contract source must be a YAML mapping")
     original_provenance = source_contract.get("provenance")
@@ -165,11 +171,15 @@ def main(argv: list[str] | None = None) -> int:
         help="Honest read-only provenance (defaults to source read-only value or CONTRACT_SNAPSHOT)",
     )
     args = parser.parse_args(argv)
-    bundle = compile_bundle(
-        args.contract,
-        capability_index_path=args.capability_index,
-        provenance=args.provenance,
-    )
+    try:
+        bundle = compile_bundle(
+            args.contract,
+            capability_index_path=args.capability_index,
+            provenance=args.provenance,
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(bundle, ensure_ascii=False, indent=2, sort_keys=True) + "\n"

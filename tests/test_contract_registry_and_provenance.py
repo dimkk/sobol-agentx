@@ -669,6 +669,33 @@ def test_compile_bundle_yaml_error_does_not_leak_source(tmp_path):
     assert canary not in str(caught.value)
 
 
+def test_compile_bundle_yaml_constructor_error_sanitized_cli(tmp_path):
+    canary = "SECRETTEST123"
+    source = tmp_path / "bad_scalar.yaml"
+    source.write_text(f"field: !!int {canary}\n", encoding="utf-8")
+    output = tmp_path / "bundle.json"
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "tools" / "compile_contract_bundle.py"),
+            str(source),
+            "--output",
+            str(output),
+        ],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert result.returncode != 0
+    assert canary not in result.stderr
+    assert canary not in result.stdout
+    assert "invalid YAML document: scalar construction error" in result.stderr
+
+
 def test_compile_bundle_publish_is_atomic(tmp_path, monkeypatch):
     import tools.compile_contract_bundle as compiler
 
