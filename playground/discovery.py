@@ -323,10 +323,27 @@ def discover(target, view="agentx", *, native_spec=None):
 
 BRIEF_LIMIT = 2048
 SCENARIO_ID = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,47}")
+PROSE_ACRONYM = re.compile(
+    r"(?<![A-Za-z0-9_./:-])[A-Z]{1,5}/[A-Z]{1,5}(?![A-Za-z0-9_./:-])"
+)
+URL_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
+DRIVE_LETTER = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:(?=[\\/]|\s|$)")
 
 
 def _public_label(value):
-    if not isinstance(value, str) or re.search(r"[/\\]|%2f|%5c", value, re.I):
+    if not isinstance(value, str):
+        return ""
+    if (
+        "\\" in value
+        or re.search(r"%2f|%5c", value, re.I)
+        or URL_SCHEME.search(value)
+        or DRIVE_LETTER.search(value)
+        or value.startswith("/")
+        or value.endswith("/")
+    ):
+        return ""
+    # Allow only standalone uppercase prose acronyms such as BA/TA or R/W.
+    if "/" in PROSE_ACRONYM.sub(" ", value):
         return ""
     return " ".join(redact_text(value).split())
 

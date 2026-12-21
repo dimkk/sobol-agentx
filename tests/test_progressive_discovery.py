@@ -532,3 +532,63 @@ def test_brief_skips_oversized_entry_without_spending_budget():
     assert brief["truncated"] and size(brief) <= 2048
     assert brief["capability_ids"] == ["small"]
     assert [row["id"] for row in brief["scenarios"]] == ["first", "second"]
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "BA/TA",
+        "independent BA/TA verification",
+        "R/W access",
+        "Owner and BA/TA verdicts",
+    ],
+)
+def test_public_label_preserves_prose_acronyms(label):
+    assert _public_label(label) == label
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "etc/passwd",
+        "dimkk/shadowpacer",
+        "C:\\Users\\x",
+        "C:" + "/" + "Users/x",
+        "a%2Fb",
+        "a%2fb",
+        "a%5Cb",
+        "a%5cb",
+        "../secret",
+        "BA/TA/QA",
+        "http://x/y",
+        "https://example.invalid/a",
+        "file:///etc/passwd",
+        "a/b/c",
+        "src/foo.py",
+        "/BA/TA",
+        "BA/TA/",
+        "BA\\TA",
+    ],
+)
+def test_public_label_rejects_paths_and_urls(label):
+    assert _public_label(label) == ""
+
+
+def test_brief_summary_keeps_prose_acronym_within_budget():
+    summary = (
+        "Faithful translation of owner intent into Plan-First keeper work, "
+        "independent gate review and BA/TA verification."
+    )
+    spec = {
+        "mode": "CONTRACT_SNAPSHOT",
+        "origin": "registry_contract_bundle",
+        "summary": summary,
+        "value": {"outcome": summary},
+        "scenarios": [],
+        "capabilities": [],
+        "tools": [],
+    }
+    brief = brief_index("advisor", spec)
+    assert brief["summary"]
+    assert "BA/TA" in brief["summary"]
+    assert size(brief) <= 2048

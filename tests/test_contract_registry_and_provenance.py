@@ -744,3 +744,21 @@ def test_compile_require_english_rejects_decoded_cyrillic(tmp_path, capsys):
     assert "Cyrillic" in capsys.readouterr().err
     assert not output.exists()
     assert main(args) == 0
+
+
+def test_bundle_summary_trims_on_word_boundary():
+    contract = _contract()
+    long_text = " ".join(f"word{i}" for i in range(60))
+    contract["value"]["outcome"] = long_text
+    summary = ContractBundleClient(_bundle(contract=contract)).summary
+    assert len(summary) <= 160
+    assert summary.endswith("...")
+    stem = summary[:-3]
+    assert long_text.startswith(stem)
+    assert long_text[len(stem)] == " "
+
+
+def test_bundle_summary_keeps_short_text_intact():
+    contract = _contract()
+    contract["value"]["outcome"] = "short summary"
+    assert ContractBundleClient(_bundle(contract=contract)).summary == "short summary"
