@@ -657,9 +657,11 @@
   <main>
     <div class="row heading">
       <label class="live-only" id="apiTokenLabel" hidden
-        >Explorer API token (X-AgentX-Token, only when configured)
+        >Explorer API token
         <input id="apiToken" type="password" autocomplete="off" />
       </label>
+      <button type="button" class="live-only" id="signIn" hidden>Sign in</button>
+      <button type="button" class="live-only" id="signOut" hidden>Sign out</button>
       <small id="sessionNote" class="live-only muted" hidden></small>
       <label>Product<select id="product"></select></label>
       <small class="tag" id="mode"></small>
@@ -835,10 +837,25 @@
     const product = () => $("product").value;
     const native = () =>
       $("product").selectedOptions?.[0]?.dataset?.mode === "LIVE_NATIVE_AGENTX";
+    let operatorMode = false;
+    function showOperatorSession(authenticated) {
+      $("apiTokenLabel").hidden = authenticated;
+      $("signIn").hidden = authenticated;
+      $("signOut").hidden = !authenticated;
+    }
+    async function changeSession(login) {
+      const body = login ? { token: $("apiToken").value } : {};
+      $("apiToken").value = "";
+      $("error").textContent = "";
+      try {
+        const session = await api(login ? "/api/session/login" : "/api/session/logout", body);
+        showOperatorSession(session.authenticated);
+      } catch (e) {
+        error(e);
+      }
+    }
     async function api(url, body) {
-      const token = $("apiToken")?.value || "";
       const headers = { "Content-Type": "application/json" };
-      if (token) headers["X-AgentX-Token"] = token;
       const res = await fetch(
         url,
         body
@@ -850,6 +867,7 @@
           : {},
       );
       if (!res.ok) {
+        if (operatorMode && res.status === 401) showOperatorSession(false);
         const err = Error(
           res.status === 503
             ? "Live service is currently unavailable (503)."
@@ -1842,7 +1860,10 @@
       }
       if (session) {
         if (session.token_required) {
-          $("apiTokenLabel").hidden = false;
+          operatorMode = true;
+          showOperatorSession(session.authenticated);
+          $("signIn").onclick = () => changeSession(true);
+          $("signOut").onclick = () => changeSession(false);
         } else {
           $("sessionNote").hidden = false;
           $("sessionNote").textContent =
