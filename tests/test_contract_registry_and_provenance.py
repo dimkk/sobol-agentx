@@ -719,3 +719,28 @@ def test_compile_bundle_publish_is_atomic(tmp_path, monkeypatch):
     assert output.read_text(encoding="utf-8") == '{"previous": "valid"}\n'
     assert not list(tmp_path.glob("*.tmp"))
     assert not list(tmp_path.glob(".*.tmp"))
+
+
+@pytest.mark.parametrize("view", ["baseline", "agentx"])
+def test_bundle_summary_in_both_views(view):
+    contract = _contract()
+    client = ContractBundleClient(_bundle(contract=contract))
+    assert discover(client, view)["summary"] == contract["value"]["outcome"]
+    contract["value"]["outcome"] = "\u0410"
+    client = ContractBundleClient(_bundle(contract=contract), display_name="Health")
+    assert discover(client, view)["summary"].startswith("Health contract snapshot with ")
+
+
+def test_compile_require_english_rejects_decoded_cyrillic(tmp_path, capsys):
+    from tools.compile_contract_bundle import main
+
+    contract = _contract()
+    contract["value"]["outcome"] = "\u0410"
+    source = tmp_path / "contract.yaml"
+    source.write_text(json.dumps(contract), encoding="utf-8")
+    output = tmp_path / "bundle.json"
+    args = [str(source), "-o", str(output)]
+    assert main([*args, "--require-english"]) == 1
+    assert "Cyrillic" in capsys.readouterr().err
+    assert not output.exists()
+    assert main(args) == 0

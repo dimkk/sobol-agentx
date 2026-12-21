@@ -37,6 +37,7 @@ from .discovery import (
     ORIGIN_BUILTIN_SANDBOX,
     ORIGIN_REGISTRY_CONTRACT_BUNDLE,
     ORIGIN_REGISTRY_LIVE,
+    PRODUCT_ID,
     ROOT,
     SANDBOX,
     SCENARIO_ID,
@@ -112,7 +113,7 @@ def parse_live_product_arg(raw):
     product_id, url = parts[0].split("=", 1)
     product_id = product_id.strip()
     url = url.strip()
-    if not re.fullmatch(r"[a-z][a-z0-9_-]*", product_id) or not url:
+    if not PRODUCT_ID.fullmatch(product_id) or not url:
         raise ValueError(f"Invalid live product id or url: {parts[0]}")
     token_env = DEFAULT_TOKEN_ENV
     display_name = None
@@ -148,7 +149,7 @@ def _spec_from_mapping(item):
     url = item.get("url")
     if (
         not isinstance(product_id, str)
-        or not re.fullmatch(r"[a-z][a-z0-9_-]*", product_id)
+        or not PRODUCT_ID.fullmatch(product_id)
         or not isinstance(url, str)
         or not url.strip()
     ):
@@ -186,7 +187,7 @@ def register_live_product(registry, spec, *, origin=ORIGIN_BUILTIN_LIVE):
         spec = _spec_from_mapping(spec)
     elif not isinstance(spec, LiveProductSpec):
         raise ValueError("Expected LiveProductSpec")
-    if not re.fullmatch(r"[a-z][a-z0-9_-]*", spec.id):
+    if not PRODUCT_ID.fullmatch(spec.id):
         raise ValueError(f"Invalid product id: {spec.id}")
     if spec.id in registry:
         raise ValueError(f"Duplicate product id: {spec.id}")
@@ -244,7 +245,7 @@ def _contract_spec_from_mapping(item, registry_dir):
     bundle_raw = item.get("bundle_path")
     if (
         not isinstance(product_id, str)
-        or not re.fullmatch(r"[a-z][a-z0-9_-]*", product_id)
+        or not PRODUCT_ID.fullmatch(product_id)
         or not isinstance(bundle_raw, str)
         or not bundle_raw.strip()
     ):
@@ -288,7 +289,7 @@ def register_contract_product(registry, spec, registry_dir):
         spec = _contract_spec_from_mapping(spec, registry_dir)
     elif not isinstance(spec, ContractProductSpec):
         raise ContractBundleError("Expected ContractProductSpec")
-    if not re.fullmatch(r"[a-z][a-z0-9_-]*", spec.id):
+    if not PRODUCT_ID.fullmatch(spec.id):
         raise ContractBundleError(f"Invalid product id: {spec.id}")
     if spec.id in registry:
         raise ContractBundleError(f"Duplicate product id: {spec.id}")
@@ -387,7 +388,7 @@ def _configure_feedback(registry, state_dir):
         feedback = getattr(factory, "feedback_path", None)
         if feedback is None and getattr(factory, "origin", None) == ORIGIN_REGISTRY_CONTRACT_BUNDLE:
             spec, bundle = factory.registration
-            # IDs already match [a-z][a-z0-9_-]*. Exclude DOS devices on all hosts.
+            # IDs already match PRODUCT_ID. Exclude DOS devices on all hosts.
             if re.fullmatch(r"con|prn|aux|nul|com[1-9]|lpt[1-9]", spec.id):
                 raise ValueError("Reserved feedback filename")
             path = check_no_link_components(

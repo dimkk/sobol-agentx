@@ -53,6 +53,7 @@ def _origin(probe):
 
 
 ROOT = Path(__file__).resolve().parents[1]
+PRODUCT_ID = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 AX = {TOOL_DISCOVER, TOOL_REPORT_FEEDBACK, TOOL_SCENARIO_DETAIL}
 SANDBOX = "DETERMINISTIC_SANDBOX"
 
@@ -67,7 +68,7 @@ def factories(root=ROOT / "examples"):
             "PRODUCT_ID",
             path.parent.name if path.stem == "app" else path.stem.removesuffix("_adapter"),
         )
-        if key in products or not re.fullmatch("[a-z][a-z0-9_-]*", key):
+        if key in products or not PRODUCT_ID.fullmatch(key):
             raise ValueError(f"Invalid or duplicate product {key}")
         module.build_app.origin = ORIGIN_BUILTIN_SANDBOX
         products[key] = module.build_app
@@ -207,6 +208,8 @@ def discover(target, view="agentx", *, native_spec=None):
         tools = [t for t in tools if t["name"] in reads - AX]
         names = {t["name"] for t in tools}
     catalog = probe.call(TOOL_DISCOVER, {}, discovery=True) if TOOL_DISCOVER in names else {}
+    if probe.view == "baseline" and _origin(probe) == ORIGIN_REGISTRY_CONTRACT_BUNDLE:
+        catalog["summary"] = probe.client.summary
     stories = []
     for row in catalog.get("scenarios", []):
         stories.append(
@@ -323,7 +326,7 @@ SCENARIO_ID = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,47}")
 
 
 def _public_label(value):
-    if not isinstance(value, str) or "/" in value or "\\" in value:
+    if not isinstance(value, str) or re.search(r"[/\\]|%2f|%5c", value, re.I):
         return ""
     return " ".join(redact_text(value).split())
 
@@ -353,6 +356,7 @@ def brief_index(key, spec):
         result["scenarios"] = []
         result["capability_ids"] = []
         used = size(result)
+        skipped = False
         # Interleave the two lists so oversized catalogs still expose both.
         for i in range(max(len(stories), len(caps))):
             if i < len(stories):
@@ -361,18 +365,22 @@ def brief_index(key, spec):
                 if SCENARIO_ID.fullmatch(sid) and _public_label(sid) == sid:
                     title = _public_label(story.get("title") or story.get("question")) or sid
                     row = {"id": sid, "title": title[:width]}
-                    used += size(row) + bool(result["scenarios"])
-                    if used <= BRIEF_LIMIT:
+                    cost = size(row) + bool(result["scenarios"])
+                    if used + cost <= BRIEF_LIMIT:
                         result["scenarios"].append(row)
+                        used += cost
+                    else:
+                        skipped = True
             if i < len(caps):
                 name = caps[i]["name"]
                 if name and _public_label(name) == name:
-                    used += size(name) + bool(result["capability_ids"])
-                    if used <= BRIEF_LIMIT:
+                    cost = size(name) + bool(result["capability_ids"])
+                    if used + cost <= BRIEF_LIMIT:
                         result["capability_ids"].append(name)
-            if used > BRIEF_LIMIT:
-                break
-        if used <= BRIEF_LIMIT:
+                        used += cost
+                    else:
+                        skipped = True
+        if not skipped:
             break
     result["truncated"] = (
         len(result["scenarios"]) != len(stories) or len(result["capability_ids"]) != len(caps)
