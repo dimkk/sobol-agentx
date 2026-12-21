@@ -33,6 +33,7 @@ _VALID_PROVENANCE = frozenset(
         "DETERMINISTIC_SANDBOX",
         "PACKAGE_REHEARSAL",
         "CONTROL_READ_ONLY",
+        "CONTRACT_SNAPSHOT",
         "RECORDED_REPLAY",
     }
 )

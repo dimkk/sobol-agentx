@@ -13,12 +13,35 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from sobol_agentx.feedback import BINDINGS
 
 from ._http import strict_json
-from .discovery import ROOT, SANDBOX, TOOL_REPORT_FEEDBACK, Probe, discover, factories
+from .contract_bridge import (
+    MAX_BUNDLE_BYTES,
+    MAX_REGISTRY_BYTES,
+    READ_ONLY_PROVENANCE,
+    ContractBundleClient,
+    ContractBundleError,
+    check_no_link_components,
+    load_bundle,
+    read_file_bounded,
+    resolve_registry_member,
+)
+from .discovery import (
+    ORIGIN_BUILTIN_LIVE,
+    ORIGIN_BUILTIN_SANDBOX,
+    ORIGIN_REGISTRY_CONTRACT_BUNDLE,
+    ORIGIN_REGISTRY_LIVE,
+    ROOT,
+    SANDBOX,
+    TOOL_REPORT_FEEDBACK,
+    Probe,
+    discover,
+    factories,
+)
 from .remote import (
     DEFAULT_TOKEN_ENV,
     NATIVE,
@@ -36,17 +59,27 @@ def results():
 
 def products(registry, discovery=None):
     discovery = discovery or {}
-    return [
-        {
+    rows = []
+    for key in registry:
+        product = registry[key]
+        mode = getattr(product, "backend_mode", SANDBOX)
+        origin = getattr(product, "origin", None)
+        if not isinstance(origin, str) or not origin:
+            origin = ORIGIN_BUILTIN_LIVE if mode == NATIVE else ORIGIN_BUILTIN_SANDBOX
+        row = {
             "id": key,
-            "name": getattr(registry[key], "display_name", key.replace("_", " ").title()),
+            "name": getattr(product, "display_name", key.replace("_", " ").title()),
             # Legacy mode describes registration only. Listing never probes upstream.
-            "mode": (mode := getattr(registry[key], "backend_mode", SANDBOX)),
+            "mode": mode,
             "registration_mode": mode,
+            "origin": origin,
             "last_discovery_mode": discovery.get(key, {}).get("agentx", {}).get("mode"),
         }
-        for key in registry
-    ]
+        status_note = getattr(product, "status_note", None)
+        if status_note:
+            row["status_note"] = status_note
+        rows.append(row)
+    return rows
 
 
 @dataclass(frozen=True)
@@ -134,7 +167,7 @@ def parse_live_products_env(raw):
     return [parse_live_product_arg(chunk) for chunk in text.split(";") if chunk.strip()]
 
 
-def register_live_product(registry, spec):
+def register_live_product(registry, spec, *, origin=ORIGIN_BUILTIN_LIVE):
     if isinstance(spec, str):
         spec = parse_live_product_arg(spec)
     elif isinstance(spec, dict):
@@ -153,14 +186,170 @@ def register_live_product(registry, spec):
         product_id=spec.id,
         display_name=label,
     )
+    setattr(client, "origin", origin)
 
     def live():
         return client
 
     live.backend_mode = NATIVE
     live.display_name = label
+    setattr(live, "origin", origin)
     registry[spec.id] = live
     return spec.id
+
+
+@dataclass(frozen=True)
+class ContractProductSpec:
+    id: str
+    bundle_path: str
+    provenance: str | None = None
+    display_name: str | None = None
+    feedback_path: str | None = None
+    status_note: str | None = None
+
+
+def _resolve_registry_path(registry_dir, raw, *, label="Registry path"):
+    return resolve_registry_member(registry_dir, raw, label=label)
+
+
+def _contract_spec_from_mapping(item, registry_dir):
+    if not isinstance(item, dict):
+        raise ContractBundleError("Contract product entry must be a JSON object")
+    allowed = {
+        "type",
+        "id",
+        "display_name",
+        "name",
+        "bundle_path",
+        "provenance",
+        "feedback_path",
+        "status_note",
+    }
+    if item.keys() - allowed:
+        raise ContractBundleError("Unknown field in contract product entry")
+    product_id = item.get("id")
+    bundle_raw = item.get("bundle_path")
+    if (
+        not isinstance(product_id, str)
+        or not re.fullmatch(r"[a-z][a-z0-9_-]*", product_id)
+        or not isinstance(bundle_raw, str)
+        or not bundle_raw.strip()
+    ):
+        raise ContractBundleError("Contract product entry requires valid id and bundle_path")
+    provenance = item.get("provenance")
+    if provenance is not None:
+        if not isinstance(provenance, str) or provenance not in READ_ONLY_PROVENANCE:
+            raise ContractBundleError(
+                "Contract product provenance must be one of "
+                + ", ".join(sorted(READ_ONLY_PROVENANCE))
+            )
+    display_name = item.get("display_name", item.get("name"))
+    if display_name is not None and (not isinstance(display_name, str) or not display_name):
+        raise ContractBundleError("Contract product display_name must be a non-empty string")
+    feedback_raw = item.get("feedback_path")
+    if feedback_raw is not None and (not isinstance(feedback_raw, str) or not feedback_raw.strip()):
+        raise ContractBundleError("Contract product feedback_path must be a non-empty string")
+    status_note = item.get("status_note")
+    if status_note is not None and not isinstance(status_note, str):
+        raise ContractBundleError("Contract product status_note must be a string")
+    bundle_path = _resolve_registry_path(
+        registry_dir, bundle_raw.strip(), label="Contract bundle path"
+    )
+    feedback_path = (
+        _resolve_registry_path(registry_dir, feedback_raw.strip(), label="Feedback path")
+        if feedback_raw is not None
+        else None
+    )
+    return ContractProductSpec(
+        id=product_id,
+        bundle_path=str(bundle_path),
+        provenance=provenance,
+        display_name=display_name,
+        feedback_path=str(feedback_path) if feedback_path is not None else None,
+        status_note=status_note or None,
+    )
+
+
+def register_contract_product(registry, spec, registry_dir):
+    if isinstance(spec, dict):
+        spec = _contract_spec_from_mapping(spec, registry_dir)
+    elif not isinstance(spec, ContractProductSpec):
+        raise ContractBundleError("Expected ContractProductSpec")
+    if not re.fullmatch(r"[a-z][a-z0-9_-]*", spec.id):
+        raise ContractBundleError(f"Invalid product id: {spec.id}")
+    if spec.id in registry:
+        raise ContractBundleError(f"Duplicate product id: {spec.id}")
+    if spec.provenance == "LIVE":
+        raise ContractBundleError("File-backed contract bundle cannot claim provenance LIVE")
+    bundle = load_bundle(spec.bundle_path)
+    if spec.provenance is not None and spec.provenance != bundle["provenance"]:
+        raise ContractBundleError(
+            "Contract registry provenance must match the compiled bundle provenance"
+        )
+    label = spec.display_name or bundle["contract"].get("display_name")
+    client = ContractBundleClient(
+        bundle,
+        product_id=spec.id,
+        display_name=label,
+        feedback_path=spec.feedback_path,
+        status_note=spec.status_note,
+        bundle_path=spec.bundle_path,
+    )
+
+    def contract():
+        return client
+
+    contract.backend_mode = client.provenance
+    contract.display_name = client.display_name
+    contract.status_note = spec.status_note
+    setattr(contract, "origin", ORIGIN_REGISTRY_CONTRACT_BUNDLE)
+    registry[spec.id] = contract
+    return spec.id
+
+
+def register_registry_file(registry, path):
+    """Load a JSON registry with live and read-only contract products fail-closed."""
+    registry_path = Path(path)
+    raw = read_file_bounded(registry_path, MAX_REGISTRY_BYTES, label="Registry file")
+    try:
+        document = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ContractBundleError(f"Registry file must be valid UTF-8 JSON: {exc}") from None
+    if isinstance(document, list):
+        items = document
+    elif isinstance(document, dict):
+        allowed = {"products", "entries", "version", "schema_version", "name"}
+        if document.keys() - allowed:
+            raise ContractBundleError("Unknown field in registry file")
+        key = "products" if "products" in document else "entries"
+        if key not in document or not isinstance(document[key], list):
+            raise ContractBundleError("Registry file requires a products or entries list")
+        items = document[key]
+    else:
+        raise ContractBundleError("Registry file must be a JSON object or array")
+    registry_dir = check_no_link_components(
+        Path(os.path.abspath(str(registry_path))).parent, label="Registry directory"
+    )
+    staged = dict(registry)
+    added = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise ContractBundleError("Registry entry must be a JSON object")
+        entry_type = item.get("type")
+        if entry_type == "live":
+            live_item = {key: value for key, value in item.items() if key != "type"}
+            spec = _spec_from_mapping(live_item)
+            added.append(
+                register_live_product(staged, spec, origin=ORIGIN_REGISTRY_LIVE)
+            )
+        elif entry_type == "contract":
+            spec = _contract_spec_from_mapping(item, registry_dir)
+            added.append(register_contract_product(staged, spec, registry_dir))
+        else:
+            raise ContractBundleError("Registry entry type must be 'live' or 'contract'")
+    for product_id in added:
+        registry[product_id] = staged[product_id]
+    return added
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -334,10 +523,13 @@ def serve(
     shadowpacer_url=None,
     live_products=None,
     api_token=None,
+    registry_file=None,
 ):
     if host not in {"127.0.0.1", "localhost"}:
         raise ValueError("Loopback only")
     registry = factories() if registry is None else dict(registry)
+    if registry_file is not None:
+        register_registry_file(registry, registry_file)
     if shadowpacer_url is not None:
         register_live_product(
             registry,
@@ -389,6 +581,11 @@ if __name__ == "__main__":
         default=[],
         help="Repeatable live loopback product: id=http://127.0.0.1:PORT[,token_env=ENV][,name=Label]",
     )
+    parser.add_argument(
+        "--registry-file",
+        default=os.environ.get("AGENTX_EXPLORER_REGISTRY_FILE"),
+        help="JSON registry of live and read-only contract products",
+    )
     args = parser.parse_args()
     specs = parse_live_products_env(os.environ.get("AGENTX_EXPLORER_LIVE_PRODUCTS", ""))
     specs.extend(parse_live_product_arg(item) for item in args.live_product)
@@ -396,6 +593,7 @@ if __name__ == "__main__":
         host=args.host,
         port=args.port,
         shadowpacer_url=args.shadowpacer_url,
+        registry_file=args.registry_file,
         live_products=specs,
     ) as server:
         server.serve_forever()

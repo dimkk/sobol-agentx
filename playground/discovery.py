@@ -26,6 +26,31 @@ from .remote import (
     RemoteAgentXMcpClient,
 )
 
+READ_ONLY_PROVENANCE = frozenset({"CONTROL_READ_ONLY", "CONTRACT_SNAPSHOT", "DETERMINISTIC_SANDBOX"})
+ORIGIN_BUILTIN_SANDBOX = "builtin_sandbox"
+ORIGIN_BUILTIN_LIVE = "builtin_live"
+ORIGIN_REGISTRY_CONTRACT_BUNDLE = "registry_contract_bundle"
+ORIGIN_REGISTRY_LIVE = "registry_live"
+
+
+def _honest_mode(provenance):
+    if provenance == "LIVE":
+        return NATIVE
+    if provenance in READ_ONLY_PROVENANCE:
+        return provenance
+    return "DEGRADED_UNKNOWN"
+
+
+def _origin(probe):
+    for candidate in (probe.client, probe.app):
+        value = getattr(candidate, "origin", None)
+        if isinstance(value, str) and value:
+            return value
+    if isinstance(probe.client, RemoteAgentXMcpClient):
+        return ORIGIN_BUILTIN_LIVE
+    return ORIGIN_BUILTIN_SANDBOX
+
+
 ROOT = Path(__file__).resolve().parents[1]
 AX = {TOOL_DISCOVER, TOOL_REPORT_FEEDBACK, TOOL_SCENARIO_DETAIL}
 SANDBOX = "DETERMINISTIC_SANDBOX"
@@ -43,6 +68,7 @@ def factories(root=ROOT / "examples"):
         )
         if key in products or not re.fullmatch("[a-z][a-z0-9_-]*", key):
             raise ValueError(f"Invalid or duplicate product {key}")
+        module.build_app.origin = ORIGIN_BUILTIN_SANDBOX
         products[key] = module.build_app
     return products
 
@@ -172,7 +198,8 @@ def discover(target, view="agentx", *, native_spec=None):
                 "tools": tools,
                 "view": probe.view,
                 "feedback": feedback,
-                "mode": NATIVE if contract.get("provenance") == "LIVE" else "DEGRADED_UNKNOWN",
+                "mode": _honest_mode(contract.get("provenance")),
+                "origin": _origin(probe),
             }
         tools = [t for t in tools if t["name"] in reads - AX]
         names = {t["name"] for t in tools}
@@ -252,12 +279,24 @@ def discover(target, view="agentx", *, native_spec=None):
     graphql = None
     if probe.view == "agentx" and "graphql_introspect" in names:
         graphql = probe.call("graphql_introspect", {}, discovery=True).get("data")
+    if native:
+        mode = _honest_mode(contract.get("provenance"))
+    else:
+        mode = getattr(probe.client, "backend_mode", None) or getattr(
+            probe.app, "backend_mode", SANDBOX
+        )
     return {
         "summary": catalog.get("summary", "Flat MCP tools"),
         "view": probe.view,
-        "mode": NATIVE if native else getattr(probe.app, "backend_mode", SANDBOX),
+        "mode": mode,
+        "origin": _origin(probe),
         "capabilities": capabilities,
         "contract_version": catalog.get("contract_version"),
+        **{
+            key: catalog[key]
+            for key in ("product", "product_id", "provenance")
+            if key in catalog
+        },
         "value": catalog.get("value"),
         "verification": catalog.get("verification"),
         "telemetry_events": _validate_evidence(catalog),
