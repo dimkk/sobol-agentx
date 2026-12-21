@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import math
 import os
+import re
+import sys
 from pathlib import Path
 from typing import Any
 
 from sobol_agentx import (
     AgentXApp,
+    AgentXError,
     CallerContext,
     Capability,
     GraphQLAdapter,
@@ -18,6 +22,7 @@ from sobol_agentx import (
     ProductVerification,
     Scenario,
     ScenarioExample,
+    make_problem,
 )
 
 from .schema import RESOLVERS, SDL_SCHEMA
@@ -102,6 +107,133 @@ DEEP_QUERY_COUNTEREXAMPLE = """
 """.strip()
 
 
+class _BundledQueries:
+    """Sandbox only. Dispatch exact demo documents, never parse arbitrary GraphQL."""
+
+    # The flat protocol client requests every scalar leaf, including item mods.
+    full_items = (
+        "query($slot:String! $maxLevel:Int!) { items(slot:$slot maxLevel:$maxLevel) "
+        "{ slot maxLevel items{ id name slot baseType requiredLevel rarity implicitMods "
+        "explicitMods } coverage excludedUnknownLevelCount excludedAboveLevelCount "
+        "provenance{ source detail } } }"
+    )
+    queries = {
+        full_items: ("items", {"slot": str, "maxLevel": int}),
+        ITEM_LOOKUP_QUERY: ("items", {"slot": str, "maxLevel": int}),
+        DPS_QUERY: (
+            "estimateDps",
+            {
+                "skillId": str,
+                "weaponDps": float,
+                "attackSpeed": float,
+                "critChance": float,
+                "critMultiplier": float,
+            },
+        ),
+        ECONOMY_QUERY: ("economySnapshot", {"itemId": str}),
+    }
+
+    @staticmethod
+    def _error(code: str, title: str) -> AgentXError:
+        return AgentXError(
+            make_problem(
+                code=code,
+                title=title,
+                status=422,
+                recovery_hints=["Use a bundled query and its example variables."],
+            )
+        )
+
+    def __init__(self) -> None:
+        # Only inspect the trusted, bundled SDL. No user-supplied schema or query parsing.
+        self.types: dict[str, dict[str, Any]] = {
+            name: {"name": name, "kind": "scalar"}
+            for name in ("Boolean", "Float", "ID", "Int", "String")
+        }
+        for name, body in re.findall(r"type (\w+)\s*\{([^}]+)\}", SDL_SCHEMA):
+            fields = []
+            for key, args, kind in re.findall(r"(\w+)(?:\(([^)]*)\))?:\s*(\S+)", body):
+                field: dict[str, Any] = {"name": key, "type": kind}
+                if args:
+                    field["args"] = [
+                        {"name": arg, "type": value}
+                        for arg, value in re.findall(r"(\w+):\s*([^,\s]+)", args)
+                    ]
+                fields.append(field)
+            self.types[name] = {"name": name, "kind": "object", "fields": fields}
+
+    def introspect(self, type_name: str | None = None) -> dict[str, Any]:
+        if type_name is not None:
+            if type_name not in self.types:
+                raise self._error("E_GRAPHQL_TYPE_NOT_FOUND", "GraphQL type not found")
+            return self.types[type_name]
+        return {
+            "queryFields": self.types["Query"]["fields"],
+            "mutationFields": [],
+            "mutationsEnabled": False,
+            "types": [{"name": k, "kind": v["kind"]} for k, v in sorted(self.types.items())],
+        }
+
+    def search(self, query: str, limit: int = 20) -> dict[str, Any]:
+        matches = [
+            field
+            for field in self.introspect()["queryFields"]
+            if query.lower() in field["name"].lower()
+        ]
+        return {
+            "query": query,
+            "matches": matches[:limit],
+            "total": len(matches),
+            "truncated": len(matches) > limit,
+        }
+
+    def validate(
+        self,
+        document: str,
+        operation_name: str | None = None,
+        variables: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if document == MUTATION_COUNTEREXAMPLE:
+            raise self._error("E_GRAPHQL_MUTATION_FORBIDDEN", "Mutations are disabled")
+        if document == DEEP_QUERY_COUNTEREXAMPLE:
+            raise self._error("E_GRAPHQL_DEPTH_EXCEEDED", "Query exceeds maximum depth")
+        if operation_name is not None or document not in self.queries:
+            raise self._error("E_GRAPHQL_VALIDATION_FAILED", "Only bundled queries are available")
+        _, fields = self.queries[document]
+        if variables is None or variables.keys() != fields.keys():
+            raise self._error("E_GRAPHQL_VALIDATION_FAILED", "Unexpected query variables")
+        for key, expected in fields.items():
+            value = variables[key]
+            if expected is float:
+                valid = type(value) in (float, int) and abs(value) <= sys.float_info.max
+            elif expected is int:
+                valid = type(value) is int and -(2**31) <= value < 2**31
+            else:
+                valid = isinstance(value, str)
+            if not valid:
+                raise self._error("E_GRAPHQL_VALIDATION_FAILED", "Invalid query variable")
+        return {"valid": True, "operationKind": "query", "mutationsEnabled": False}
+
+    def execute(
+        self,
+        document: str,
+        operation_name: str | None = None,
+        variables: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        self.validate(document, operation_name, variables)
+        name, _ = self.queries[document]
+        try:
+            result = RESOLVERS["Query"][name](None, None, **(variables or {}))
+            if name == "estimateDps" and not math.isfinite(result["estimatedDps"]):
+                raise ValueError
+        except ValueError as exc:
+            raise self._error("E_GRAPHQL_EXECUTION_FAILED", "Invalid advisor inputs") from exc
+        if document == ITEM_LOOKUP_QUERY:
+            for item in result["items"]:
+                del item["implicitMods"], item["explicitMods"]
+        return {"data": {name: result}, "operationKind": "query"}
+
+
 ECONOMY_SCHEMA: dict[str, Any] = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
@@ -148,16 +280,23 @@ def build_app(feedback_path: str | os.PathLike[str] | None = None, *, sandbox: b
         ),
         instructions_budget=2048,
     )
-    adapter = GraphQLAdapter(
-        SDL_SCHEMA,
-        resolvers=RESOLVERS,
-        policy=GraphQLPolicy(
-            allow_mutations=False,
-            max_depth=5,
-            max_aliases=10,
-            max_result_bytes=65536,
-        ),
-    )
+    adapter: Any
+    try:
+        adapter = GraphQLAdapter(
+            SDL_SCHEMA,
+            resolvers=RESOLVERS,
+            policy=GraphQLPolicy(
+                allow_mutations=False,
+                max_depth=5,
+                max_aliases=10,
+                max_result_bytes=65536,
+            ),
+        )
+    except ImportError as exc:
+        cause = exc.__cause__
+        if not sandbox or not isinstance(cause, ModuleNotFoundError) or cause.name != "graphql":
+            raise
+        adapter = _BundledQueries()
     app.attach_graphql(adapter)
 
     def _economy_snapshot(itemId: str) -> dict[str, Any]:
