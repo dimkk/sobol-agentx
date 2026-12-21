@@ -103,7 +103,14 @@ lock protects the directory. Clean shutdown removes `explorer.pid`, and the next
 start can recover a dead PID. The current snapshot in `manifest.json` records
 registration modes and the registry SHA-256 digest. The directory also retains
 two generations of 256 KiB lifecycle logs and up to 64 run summaries in `sessions/`.
-Session cookies, request bodies and results are excluded.
+Session cookies, request bodies and results are excluded from lifecycle records.
+Contract bundles without an explicit `feedback_path` store redacted feedback in
+`feedback/<product_id>.jsonl` under the state directory. Writes require owner-only
+file permissions. Reload and offboard preserve these files.
+
+Set `--release-sha` or `AGENTX_EXPLORER_RELEASE_SHA` to identify the deployed
+revision in both health endpoints and the manifest. The flag takes precedence.
+Supply 7 to 40 ASCII hexadecimal digits or omit both for `unknown`.
 
 `GET /health` and `GET /api/health` report process uptime, PID, state status,
 product counts by origin and a degraded product count without probing backends.

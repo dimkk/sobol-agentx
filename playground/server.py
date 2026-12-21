@@ -291,12 +291,18 @@ def register_contract_product(registry, spec, registry_dir):
         raise ContractBundleError(
             "Contract registry provenance must match the compiled bundle provenance"
         )
+    registry[spec.id] = _contract_factory(spec, bundle)
+    return spec.id
+
+
+def _contract_factory(spec, bundle, *, state_feedback=None):
     label = spec.display_name or bundle["contract"].get("display_name")
     client = ContractBundleClient(
         bundle,
         product_id=spec.id,
         display_name=label,
-        feedback_path=spec.feedback_path,
+        feedback_path=spec.feedback_path or state_feedback,
+        private_feedback=state_feedback is not None,
         status_note=spec.status_note,
         bundle_path=spec.bundle_path,
     )
@@ -308,10 +314,9 @@ def register_contract_product(registry, spec, registry_dir):
     contract.display_name = client.display_name
     contract.status_note = spec.status_note
     contract.registration = (spec, bundle)
-    contract.feedback_path = spec.feedback_path
+    contract.feedback_path = spec.feedback_path or state_feedback
     contract.origin = ORIGIN_REGISTRY_CONTRACT_BUNDLE
-    registry[spec.id] = contract
-    return spec.id
+    return contract
 
 
 def register_registry_file(registry, path, *, metadata=None):
@@ -361,14 +366,29 @@ def register_registry_file(registry, path, *, metadata=None):
     return added
 
 
-def _check_feedback_paths(registry, state_dir):
-    """State writes and rotation must never target a product feedback file."""
+def _configure_feedback(registry, state_dir):
+    """Attach private bundle sinks and prevent collisions with state writes."""
     if state_dir is None:
         return
     root = Path(state_dir).absolute()
-    for factory in registry.values():
+    explicit = {
+        Path(factory.feedback_path)
+        for factory in registry.values() if getattr(factory, "feedback_path", None)
+    }
+    for key, factory in registry.items():
         feedback = getattr(factory, "feedback_path", None)
-        if feedback and Path(feedback).is_relative_to(root):
+        if feedback is None and getattr(factory, "origin", None) == ORIGIN_REGISTRY_CONTRACT_BUNDLE:
+            spec, bundle = factory.registration
+            # IDs already match [a-z][a-z0-9_-]*. Exclude DOS devices on all hosts.
+            if re.fullmatch(r"con|prn|aux|nul|com[1-9]|lpt[1-9]", spec.id):
+                raise ValueError("Reserved feedback filename")
+            path = check_no_link_components(
+                root / "feedback" / f"{spec.id}.jsonl", label="Feedback path"
+            )
+            if path in explicit:
+                raise ValueError("Conflicting product feedback paths")
+            registry[key] = _contract_factory(spec, bundle, state_feedback=path)
+        elif feedback and Path(feedback).is_relative_to(root):
             relative = Path(feedback).relative_to(root)
             if relative in {
                 Path("manifest.json"), Path("explorer.pid"), Path(".explorer.lock"),
@@ -434,6 +454,7 @@ class Handler(BaseHTTPRequestHandler):
                     "pid": os.getpid(),
                     "started_at_utc": self.server.started_at_utc,
                     "uptime_seconds": int(time.monotonic() - self.server.started),
+                    "release_sha": self.server.release_sha,
                     "state_dir_enabled": self.server.state is not None,
                     "products_by_origin": self.server.origins,
                     "degraded_products": len(self.server.degraded),
@@ -612,7 +633,7 @@ class _SandboxHTTPServer(ThreadingHTTPServer):
                 try:
                     register_registry_file(staged, self.registry_file, metadata=metadata)
                     if self.state:
-                        _check_feedback_paths(staged, self.state.pid.parent)
+                        _configure_feedback(staged, self.state.pid.parent)
                 except (ValueError, OSError, TypeError, RecursionError):
                     return {"error": "Invalid registry file"}, 400
                 for name in staged.keys() & self.registry.keys() - self.protected.keys():
@@ -673,9 +694,16 @@ def serve(
     registry_file=None,
     state_dir=None,
     token_file=None,
+    release_sha=None,
 ):
     if host not in {"127.0.0.1", "localhost"}:
         raise ValueError("Loopback only")
+    if release_sha is None:
+        release_sha = os.environ.get("AGENTX_EXPLORER_RELEASE_SHA")
+    if release_sha is None:
+        release_sha = "unknown"
+    elif not isinstance(release_sha, str) or not re.fullmatch(r"[a-fA-F0-9]{7,40}", release_sha):
+        raise ValueError("Invalid Explorer release SHA")
     registry = factories() if registry is None else dict(registry)
     if state_dir is None:
         state_dir = os.environ.get("AGENTX_EXPLORER_STATE_DIR")
@@ -695,7 +723,7 @@ def serve(
         )
     for spec in live_products or ():
         register_live_product(registry, spec)
-    _check_feedback_paths(registry, state_dir)
+    _configure_feedback(registry, state_dir)
     token_pattern = re.compile(r"[!-~]{16,256}")
     explicit_file = None
     if token_file is not None:
@@ -750,6 +778,7 @@ def serve(
         return candidate
 
     server = _SandboxHTTPServer((host, port), Handler)
+    server.release_sha = release_sha
     server.registry = registry
     server.html = (ROOT / "playground/static/index.html").read_bytes().replace(b"\r\n", b"\n")
 
@@ -779,6 +808,7 @@ def serve(
         identity = {
             "pid": os.getpid(), "host": host, "port": server.server_port,
             "started_at_utc": server.started_at_utc,
+            "release_sha": release_sha,
         }
         try:
             server.state = ExplorerState(state_dir, identity, metadata, rows)
@@ -790,7 +820,7 @@ def serve(
     return server
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", default=18445, type=int)
@@ -809,7 +839,8 @@ if __name__ == "__main__":
         help="JSON registry of live and read-only contract products",
     )
     parser.add_argument("--state-dir", help="Private Explorer state directory (AGENTX_EXPLORER_STATE_DIR)")
-    args = parser.parse_args()
+    parser.add_argument("--release-sha", help="7-40 hex digits (AGENTX_EXPLORER_RELEASE_SHA)")
+    args = parser.parse_args(argv)
     specs = parse_live_products_env(os.environ.get("AGENTX_EXPLORER_LIVE_PRODUCTS", ""))
     specs.extend(parse_live_product_arg(item) for item in args.live_product)
     with serve(
@@ -819,6 +850,7 @@ if __name__ == "__main__":
         registry_file=args.registry_file,
         live_products=specs,
         state_dir=args.state_dir,
+        release_sha=args.release_sha,
     ) as server:
         if server.state:
             def stop_explorer(signum, frame):
@@ -826,3 +858,7 @@ if __name__ == "__main__":
 
             signal.signal(signal.SIGTERM, stop_explorer)
         server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
