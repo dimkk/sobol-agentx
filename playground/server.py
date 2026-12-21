@@ -20,12 +20,28 @@ from sobol_agentx.feedback import BINDINGS
 
 from ._http import strict_json
 from .contract_bridge import (
+    MAX_BUNDLE_BYTES,
+    MAX_REGISTRY_BYTES,
     READ_ONLY_PROVENANCE,
     ContractBundleClient,
     ContractBundleError,
+    check_no_link_components,
     load_bundle,
+    read_file_bounded,
+    resolve_registry_member,
 )
-from .discovery import ROOT, SANDBOX, TOOL_REPORT_FEEDBACK, Probe, discover, factories
+from .discovery import (
+    ORIGIN_BUILTIN_LIVE,
+    ORIGIN_BUILTIN_SANDBOX,
+    ORIGIN_REGISTRY_CONTRACT_BUNDLE,
+    ORIGIN_REGISTRY_LIVE,
+    ROOT,
+    SANDBOX,
+    TOOL_REPORT_FEEDBACK,
+    Probe,
+    discover,
+    factories,
+)
 from .remote import (
     DEFAULT_TOKEN_ENV,
     NATIVE,
@@ -45,16 +61,21 @@ def products(registry, discovery=None):
     discovery = discovery or {}
     rows = []
     for key in registry:
-        mode = getattr(registry[key], "backend_mode", SANDBOX)
+        product = registry[key]
+        mode = getattr(product, "backend_mode", SANDBOX)
+        origin = getattr(product, "origin", None)
+        if not isinstance(origin, str) or not origin:
+            origin = ORIGIN_BUILTIN_LIVE if mode == NATIVE else ORIGIN_BUILTIN_SANDBOX
         row = {
             "id": key,
-            "name": getattr(registry[key], "display_name", key.replace("_", " ").title()),
+            "name": getattr(product, "display_name", key.replace("_", " ").title()),
             # Legacy mode describes registration only. Listing never probes upstream.
             "mode": mode,
             "registration_mode": mode,
+            "origin": origin,
             "last_discovery_mode": discovery.get(key, {}).get("agentx", {}).get("mode"),
         }
-        status_note = getattr(registry[key], "status_note", None)
+        status_note = getattr(product, "status_note", None)
         if status_note:
             row["status_note"] = status_note
         rows.append(row)
@@ -146,7 +167,7 @@ def parse_live_products_env(raw):
     return [parse_live_product_arg(chunk) for chunk in text.split(";") if chunk.strip()]
 
 
-def register_live_product(registry, spec):
+def register_live_product(registry, spec, *, origin=ORIGIN_BUILTIN_LIVE):
     if isinstance(spec, str):
         spec = parse_live_product_arg(spec)
     elif isinstance(spec, dict):
@@ -165,12 +186,14 @@ def register_live_product(registry, spec):
         product_id=spec.id,
         display_name=label,
     )
+    setattr(client, "origin", origin)
 
     def live():
         return client
 
     live.backend_mode = NATIVE
     live.display_name = label
+    setattr(live, "origin", origin)
     registry[spec.id] = live
     return spec.id
 
@@ -185,9 +208,8 @@ class ContractProductSpec:
     status_note: str | None = None
 
 
-def _resolve_registry_path(registry_dir, raw):
-    path = Path(raw)
-    return path if path.is_absolute() else registry_dir / path
+def _resolve_registry_path(registry_dir, raw, *, label="Registry path"):
+    return resolve_registry_member(registry_dir, raw, label=label)
 
 
 def _contract_spec_from_mapping(item, registry_dir):
@@ -230,9 +252,11 @@ def _contract_spec_from_mapping(item, registry_dir):
     status_note = item.get("status_note")
     if status_note is not None and not isinstance(status_note, str):
         raise ContractBundleError("Contract product status_note must be a string")
-    bundle_path = _resolve_registry_path(registry_dir, bundle_raw.strip())
+    bundle_path = _resolve_registry_path(
+        registry_dir, bundle_raw.strip(), label="Contract bundle path"
+    )
     feedback_path = (
-        _resolve_registry_path(registry_dir, feedback_raw.strip())
+        _resolve_registry_path(registry_dir, feedback_raw.strip(), label="Feedback path")
         if feedback_raw is not None
         else None
     )
@@ -278,6 +302,7 @@ def register_contract_product(registry, spec, registry_dir):
     contract.backend_mode = client.provenance
     contract.display_name = client.display_name
     contract.status_note = spec.status_note
+    setattr(contract, "origin", ORIGIN_REGISTRY_CONTRACT_BUNDLE)
     registry[spec.id] = contract
     return spec.id
 
@@ -285,12 +310,7 @@ def register_contract_product(registry, spec, registry_dir):
 def register_registry_file(registry, path):
     """Load a JSON registry with live and read-only contract products fail-closed."""
     registry_path = Path(path)
-    if registry_path.is_symlink():
-        raise ContractBundleError("Registry file must not be a symbolic link")
-    try:
-        raw = registry_path.read_bytes()
-    except OSError as exc:
-        raise ContractBundleError(f"Unable to read registry file: {exc}") from None
+    raw = read_file_bounded(registry_path, MAX_REGISTRY_BYTES, label="Registry file")
     try:
         document = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -307,7 +327,10 @@ def register_registry_file(registry, path):
         items = document[key]
     else:
         raise ContractBundleError("Registry file must be a JSON object or array")
-    registry_dir = registry_path.parent
+    registry_dir = check_no_link_components(
+        Path(os.path.abspath(str(registry_path))).parent, label="Registry directory"
+    )
+    staged = dict(registry)
     added = []
     for item in items:
         if not isinstance(item, dict):
@@ -316,12 +339,16 @@ def register_registry_file(registry, path):
         if entry_type == "live":
             live_item = {key: value for key, value in item.items() if key != "type"}
             spec = _spec_from_mapping(live_item)
-            added.append(register_live_product(registry, spec))
+            added.append(
+                register_live_product(staged, spec, origin=ORIGIN_REGISTRY_LIVE)
+            )
         elif entry_type == "contract":
             spec = _contract_spec_from_mapping(item, registry_dir)
-            added.append(register_contract_product(registry, spec, registry_dir))
+            added.append(register_contract_product(staged, spec, registry_dir))
         else:
             raise ContractBundleError("Registry entry type must be 'live' or 'contract'")
+    for product_id in added:
+        registry[product_id] = staged[product_id]
     return added
 
 
@@ -494,9 +521,9 @@ def serve(
     port=18445,
     registry=None,
     shadowpacer_url=None,
-    registry_file=None,
     live_products=None,
     api_token=None,
+    registry_file=None,
 ):
     if host not in {"127.0.0.1", "localhost"}:
         raise ValueError("Loopback only")

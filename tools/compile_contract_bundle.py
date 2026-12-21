@@ -15,7 +15,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +31,9 @@ for _entry in (str(REPO_ROOT), str(REPO_ROOT / "src")):
 from playground.contract_bridge import (  # noqa: E402
     BUNDLE_KIND,
     BUNDLE_VERSION,
+    MAX_BUNDLE_BYTES,
     READ_ONLY_PROVENANCE,
+    read_file_bounded,
     validate_bundle,
 )
 
@@ -61,22 +65,42 @@ def compile_bundle(
     provenance: str | None = None,
 ) -> dict[str, Any]:
     source_path = Path(contract_path)
-    if source_path.is_symlink():
-        raise ValueError("Contract source must not be a symbolic link")
-    raw_contract = source_path.read_bytes()
+    raw_contract = read_file_bounded(
+        source_path, MAX_BUNDLE_BYTES, label="Contract source"
+    )
     try:
-        source_contract = yaml.safe_load(raw_contract.decode("utf-8"))
-    except (UnicodeDecodeError, yaml.YAMLError) as exc:
-        raise ValueError(f"Contract source must be valid UTF-8 YAML: {exc}") from None
+        source_text = raw_contract.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("Contract source must be valid UTF-8") from None
+    try:
+        source_contract = yaml.safe_load(source_text)
+    except yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None) or getattr(exc, "context_mark", None)
+        line = getattr(mark, "line", None)
+        column = getattr(mark, "column", None)
+        if isinstance(line, int) and isinstance(column, int):
+            raise ValueError(
+                "Contract source must be valid YAML "
+                f"(line {line + 1}, column {column + 1})"
+            ) from None
+        raise ValueError("Contract source must be valid YAML") from None
     if not isinstance(source_contract, dict):
         raise ValueError("Contract source must be a YAML mapping")
     original_provenance = source_contract.get("provenance")
     if provenance is None:
-        resolved_provenance = (
-            original_provenance
-            if original_provenance in READ_ONLY_PROVENANCE
-            else "CONTRACT_SNAPSHOT"
-        )
+        if original_provenance in READ_ONLY_PROVENANCE:
+            resolved_provenance = original_provenance
+        elif original_provenance in {
+            "DEGRADED_UNKNOWN",
+            "PACKAGE_REHEARSAL",
+            "RECORDED_REPLAY",
+        }:
+            raise ValueError(
+                f"Contract source provenance {original_provenance!r} cannot be "
+                "rewritten silently; pass --provenance explicitly"
+            )
+        else:
+            resolved_provenance = "CONTRACT_SNAPSHOT"
     else:
         resolved_provenance = provenance
     if resolved_provenance == "LIVE":
@@ -101,9 +125,9 @@ def compile_bundle(
     capability_index: dict[str, Any] | None = None
     if capability_index_path is not None:
         index_path = Path(capability_index_path)
-        if index_path.is_symlink():
-            raise ValueError("Capability index must not be a symbolic link")
-        raw_index = index_path.read_bytes()
+        raw_index = read_file_bounded(
+            index_path, MAX_BUNDLE_BYTES, label="Capability index"
+        )
         try:
             loaded_index = json.loads(raw_index.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -148,10 +172,29 @@ def main(argv: list[str] | None = None) -> int:
     )
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(
-        json.dumps(bundle, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
+    payload = json.dumps(bundle, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    fd, temp_name = tempfile.mkstemp(
+        prefix=f".{output.name}.", suffix=".tmp", dir=str(output.parent)
     )
+    handle = None
+    try:
+        handle = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
+        with handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_name, output)
+    except BaseException:
+        if handle is None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
     print(
         json.dumps(
             {

@@ -17,12 +17,14 @@ import pytest
 from playground.contract_bridge import (
     BUNDLE_KIND,
     BUNDLE_VERSION,
+    MAX_BUNDLE_BYTES,
+    MAX_REGISTRY_BYTES,
     ContractBundleClient,
     load_bundle,
     validate_bundle,
 )
 from playground.discovery import ROOT, _honest_mode, discover
-from playground.remote import NATIVE
+from playground.remote import NATIVE, RemoteAgentXMcpClient
 from playground.server import register_registry_file, serve
 
 from sobol_agentx.mcp.protocol import TOOL_DISCOVER, TOOL_REPORT_FEEDBACK, TOOL_SCENARIO_DETAIL
@@ -425,6 +427,268 @@ def test_contract_product_factory_returns_readonly_client(tmp_path):
     spec = discover(client)
     assert spec["mode"] == "CONTRACT_SNAPSHOT"
     assert spec["provenance"] == "CONTRACT_SNAPSHOT"
+    assert spec["origin"] == "registry_contract_bundle"
     assert all(
         tool["name"] in {TOOL_DISCOVER, TOOL_SCENARIO_DETAIL} for tool in spec["tools"]
     )
+
+
+class _FakeNativeClient(RemoteAgentXMcpClient):
+    def __init__(self, provenance):
+        self._contract = _contract(provenance)
+        self.display_name = None
+
+    def contract(self):
+        return copy.deepcopy(self._contract)
+
+    def list_tools(self, **kwargs):
+        return [
+            {"name": TOOL_DISCOVER, "inputSchema": {}},
+            {"name": TOOL_SCENARIO_DETAIL, "inputSchema": {}},
+            {"name": "query_catalog", "inputSchema": {}},
+        ]
+
+    def call_tool(self, name, arguments=None, **kwargs):
+        return {"structuredContent": {"ok": True}, "content": []}
+
+
+@pytest.mark.parametrize(
+    "provenance, expected",
+    [
+        ("DEGRADED_UNKNOWN", "DEGRADED_UNKNOWN"),
+        ("UNPRICED", "DEGRADED_UNKNOWN"),
+        ("CONTRACT_SNAPSHOT", "CONTRACT_SNAPSHOT"),
+        ("CONTROL_READ_ONLY", "CONTROL_READ_ONLY"),
+        ("DETERMINISTIC_SANDBOX", "DETERMINISTIC_SANDBOX"),
+        (None, "DEGRADED_UNKNOWN"),
+    ],
+)
+def test_baseline_and_agentx_modes_never_fake_live(provenance, expected):
+    client = _FakeNativeClient(provenance)
+    for view in ("agentx", "baseline"):
+        spec = discover(client, view)
+        assert spec["mode"] == expected
+        assert spec["mode"] != NATIVE
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"bundle_path": "../escape.json"},
+        {"bundle_path": "C:/Windows/win.ini"},
+        {"bundle_path": "/etc/passwd"},
+    ],
+)
+def test_registry_rejects_escaping_paths(tmp_path, entry):
+    registry_dir = tmp_path / "reg"
+    registry_dir.mkdir()
+    (tmp_path / "escape.json").write_text("{}", encoding="utf-8")
+    registry = _write_registry(
+        registry_dir, {"type": "contract", "id": "x", **entry}
+    )
+    with pytest.raises(ValueError):
+        register_registry_file({}, registry)
+
+
+def test_registry_rejects_absolute_path_outside_registry_dir(tmp_path):
+    registry_dir = tmp_path / "reg"
+    registry_dir.mkdir()
+    outside = tmp_path / "outside.json"
+    _write_bundle(outside, provenance="CONTRACT_SNAPSHOT")
+    registry = _write_registry(
+        registry_dir,
+        {"type": "contract", "id": "x", "bundle_path": str(outside)},
+    )
+    with pytest.raises(ValueError):
+        register_registry_file({}, registry)
+
+
+def test_registry_rejects_link_ancestor(tmp_path):
+    registry_dir = tmp_path / "reg"
+    registry_dir.mkdir()
+    real = tmp_path / "real"
+    real.mkdir()
+    _write_bundle(real / "bundle.json", provenance="CONTRACT_SNAPSHOT")
+    link = registry_dir / "linked"
+    if os.name == "nt":
+        result = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(real)],
+            capture_output=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            pytest.skip("Unable to create a directory junction")
+    else:
+        link.symlink_to(real, target_is_directory=True)
+    registry = _write_registry(
+        registry_dir,
+        {
+            "type": "contract",
+            "id": "x",
+            "bundle_path": "linked/bundle.json",
+        },
+    )
+    with pytest.raises(ValueError):
+        register_registry_file({}, registry)
+    with pytest.raises(ValueError):
+        load_bundle(link / "bundle.json")
+
+
+def test_bounded_reads_reject_oversized_inputs(tmp_path):
+    bundle_path = tmp_path / "huge-bundle.json"
+    _write_bundle(bundle_path, provenance="CONTRACT_SNAPSHOT")
+    with bundle_path.open("ab") as handle:
+        handle.write(b" " * (MAX_BUNDLE_BYTES + 1))
+    with pytest.raises(ValueError):
+        load_bundle(bundle_path)
+
+    registry_path = tmp_path / "huge-registry.json"
+    registry_path.write_text(
+        json.dumps({"products": []}) + " " * MAX_REGISTRY_BYTES, encoding="utf-8"
+    )
+    with pytest.raises(ValueError):
+        register_registry_file({}, registry_path)
+
+
+def test_bundle_rejects_contract_digest_tampering(tmp_path):
+    zeroed = _bundle(provenance="CONTRACT_SNAPSHOT")
+    zeroed["source"]["contract_sha256"] = "0" * 64
+    with pytest.raises(ValueError):
+        validate_bundle(zeroed)
+
+    tampered = _bundle(provenance="CONTRACT_SNAPSHOT")
+    tampered["contract"]["value"]["outcome"] = "tampered outcome"
+    with pytest.raises(ValueError):
+        validate_bundle(tampered)
+
+
+def test_origin_discriminator_distinguishes_registry_and_builtin(tmp_path):
+    bundle_path = tmp_path / "bundle.json"
+    _write_bundle(bundle_path, provenance="DETERMINISTIC_SANDBOX")
+    registry_path = _write_registry(
+        tmp_path,
+        [
+            {
+                "type": "contract",
+                "id": "compiled_sandbox",
+                "bundle_path": "bundle.json",
+                "provenance": "DETERMINISTIC_SANDBOX",
+            },
+            {
+                "type": "live",
+                "id": "registry_live",
+                "url": "http://127.0.0.1:9",
+            },
+        ],
+    )
+    with running(
+        serve(
+            port=0,
+            live_products=[
+                {
+                    "id": "cli_live",
+                    "url": "http://127.0.0.1:9",
+                }
+            ],
+            registry_file=str(registry_path),
+        )
+    ) as server:
+        listed = {row["id"]: row for row in request(server, "/api/products")}
+        assert listed["matryoshka"]["origin"] == "builtin_sandbox"
+        assert listed["compiled_sandbox"]["origin"] == "registry_contract_bundle"
+        assert listed["compiled_sandbox"]["mode"] == "DETERMINISTIC_SANDBOX"
+        assert listed["registry_live"]["origin"] == "registry_live"
+        assert listed["cli_live"]["origin"] == "builtin_live"
+
+        builtin = request(server, "/api/products/matryoshka/discover")
+        assert builtin["agentx"]["origin"] == "builtin_sandbox"
+        assert builtin["baseline"]["origin"] == "builtin_sandbox"
+        compiled = request(server, "/api/products/compiled_sandbox/discover")
+        assert compiled["agentx"]["origin"] == "registry_contract_bundle"
+        assert compiled["baseline"]["origin"] == "registry_contract_bundle"
+
+
+def test_registry_file_registration_is_atomic(tmp_path):
+    good = tmp_path / "good.json"
+    _write_bundle(good, provenance="CONTRACT_SNAPSHOT")
+    existing = object()
+    registry = {"keep": existing}
+    path = _write_registry(
+        tmp_path,
+        [
+            {
+                "type": "contract",
+                "id": "first",
+                "bundle_path": "good.json",
+            },
+            {
+                "type": "contract",
+                "id": "second",
+                "bundle_path": "missing.json",
+            },
+        ],
+    )
+    with pytest.raises(ValueError):
+        register_registry_file(registry, path)
+    assert registry == {"keep": existing}
+
+
+def test_compile_bundle_refuses_silent_degraded_rewrite(tmp_path):
+    from tools.compile_contract_bundle import compile_bundle
+
+    source_text = (ROOT / "agentx" / "contract.v2.yaml").read_text(encoding="utf-8")
+    for provenance in (
+        "DEGRADED_UNKNOWN",
+        "PACKAGE_REHEARSAL",
+        "RECORDED_REPLAY",
+    ):
+        source = tmp_path / f"{provenance}.yaml"
+        source.write_text(
+            source_text.replace(
+                "provenance: DETERMINISTIC_SANDBOX",
+                f"provenance: {provenance}",
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError):
+            compile_bundle(source)
+        explicit = compile_bundle(source, provenance="CONTRACT_SNAPSHOT")
+        assert explicit["provenance"] == "CONTRACT_SNAPSHOT"
+
+
+def test_compile_bundle_yaml_error_does_not_leak_source(tmp_path):
+    from tools.compile_contract_bundle import compile_bundle
+
+    canary = "CANARY_YAML_SECRET_999"
+    source = tmp_path / "broken.yaml"
+    source.write_text(
+        f"product: demo\nvalue: [unterminated {canary}\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError) as caught:
+        compile_bundle(source)
+    assert canary not in str(caught.value)
+
+
+def test_compile_bundle_publish_is_atomic(tmp_path, monkeypatch):
+    import tools.compile_contract_bundle as compiler
+
+    output = tmp_path / "bundle.json"
+    output.write_text('{"previous": "valid"}\n', encoding="utf-8")
+
+    def fail_replace(*args, **kwargs):
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(compiler.os, "replace", fail_replace)
+    with pytest.raises(OSError):
+        compiler.main(
+            [
+                str(ROOT / "agentx" / "contract.v2.yaml"),
+                "--capability-index",
+                str(ROOT / "agentx" / "capability-index.json"),
+                "--output",
+                str(output),
+            ]
+        )
+    assert output.read_text(encoding="utf-8") == '{"previous": "valid"}\n'
+    assert not list(tmp_path.glob("*.tmp"))
+    assert not list(tmp_path.glob(".*.tmp"))

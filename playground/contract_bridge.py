@@ -8,8 +8,11 @@ provenance and cannot claim ``LIVE``.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
+import os
 import re
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +31,9 @@ READ_ONLY_PROVENANCE = frozenset(
     {"CONTROL_READ_ONLY", "CONTRACT_SNAPSHOT", "DETERMINISTIC_SANDBOX"}
 )
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
+MAX_REGISTRY_BYTES = 256 * 1024
+MAX_BUNDLE_BYTES = 2 * 1024 * 1024
+_FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 _REQUIRED_BUNDLE_FIELDS = (
     "bundle_version",
     "kind",
@@ -39,7 +45,101 @@ _REQUIRED_BUNDLE_FIELDS = (
 
 
 class ContractBundleError(ValueError):
-    """Raised when a contract bundle or registry entry fails closed validation."""
+    """Raised when a contract bundle or registry entry fails fail-closed validation."""
+
+
+def _is_link_or_reparse(info) -> bool:
+    """Detect POSIX symlinks and Windows symlinks/junctions reparse points."""
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    return bool(getattr(info, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _is_within(path, root) -> bool:
+    child = os.path.normcase(os.path.abspath(os.fspath(path)))
+    base = os.path.normcase(os.path.abspath(os.fspath(root)))
+    try:
+        return os.path.commonpath([child, base]) == base
+    except ValueError:
+        return False
+
+
+def check_no_link_components(path, *, label="Path", stop_at=None):
+    """Fail closed on symlinks/reparse points in path or its ancestor chain."""
+    target = Path(os.path.abspath(os.fspath(path)))
+    stop = Path(os.path.abspath(os.fspath(stop_at))) if stop_at is not None else None
+    if stop is not None and not _is_within(target, stop):
+        raise ContractBundleError(f"{label} escapes its allowed directory")
+    current = target
+    while True:
+        try:
+            info = os.lstat(current)
+        except FileNotFoundError:
+            info = None
+        except OSError:
+            raise ContractBundleError(f"Unable to inspect {label} path") from None
+        if info is not None and _is_link_or_reparse(info):
+            raise ContractBundleError(
+                f"{label} must not contain symbolic links or reparse points"
+            )
+        if stop is not None and os.path.normcase(str(current)) == os.path.normcase(str(stop)):
+            break
+        parent = current.parent
+        if parent == current:
+            break
+        current = parent
+    return target
+
+
+def resolve_registry_member(registry_dir, raw, *, label="Registry path") -> Path:
+    """Resolve a registry-relative path inside registry_dir, fail-closed."""
+    if not isinstance(raw, str) or not raw.strip() or "\x00" in raw:
+        raise ContractBundleError(f"{label} must be a non-empty relative path")
+    text = raw.strip()
+    candidate = Path(text)
+    if any(part == ".." for part in candidate.parts):
+        raise ContractBundleError(f"{label} must not contain '..' components")
+    root = Path(os.path.abspath(os.fspath(registry_dir)))
+    if candidate.is_absolute() or candidate.drive or text.startswith(("\\\\", "//")):
+        resolved = Path(os.path.abspath(text))
+    else:
+        resolved = Path(os.path.abspath(os.path.join(str(root), text)))
+    if not _is_within(resolved, root):
+        raise ContractBundleError(f"{label} must stay within the registry directory")
+    return check_no_link_components(resolved, label=label, stop_at=root)
+
+
+def read_file_bounded(path, max_bytes, *, label="File") -> bytes:
+    """Read a regular, non-link file with a hard byte cap before full loading."""
+    target = check_no_link_components(path, label=label)
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(os.fspath(target), flags)
+    except OSError:
+        raise ContractBundleError(f"Unable to read {label.lower()}") from None
+    try:
+        info = os.fstat(fd)
+        if _is_link_or_reparse(info) or not stat.S_ISREG(info.st_mode):
+            raise ContractBundleError(f"{label} must be a regular file")
+        if info.st_size > max_bytes:
+            raise ContractBundleError(
+                f"{label} exceeds maximum allowed size of {max_bytes} bytes"
+            )
+        data = bytearray()
+        while len(data) <= max_bytes:
+            chunk = os.read(fd, max_bytes + 1 - len(data))
+            if not chunk:
+                break
+            data.extend(chunk)
+        if len(data) > max_bytes:
+            raise ContractBundleError(
+                f"{label} exceeds maximum allowed size of {max_bytes} bytes"
+            )
+    except OSError:
+        raise ContractBundleError(f"Unable to read {label.lower()}") from None
+    finally:
+        os.close(fd)
+    return bytes(data)
 
 
 def _schema_error_text(document: Any, schema: str) -> str:
@@ -82,6 +182,16 @@ def validate_bundle(bundle: Any) -> dict[str, Any]:
     contract = bundle["contract"]
     if not isinstance(contract, dict):
         raise ContractBundleError("Contract bundle contract must be an object")
+    try:
+        canonical = json.dumps(
+            contract, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+    except (TypeError, ValueError):
+        raise ContractBundleError("Contract bundle contract must be canonical JSON") from None
+    if hashlib.sha256(canonical).hexdigest() != contract_digest:
+        raise ContractBundleError(
+            "Contract bundle contract does not match source.contract_sha256"
+        )
     contract_errors = _schema_error_text(contract, "agentx-contract.v2")
     if contract_errors:
         raise ContractBundleError(f"Invalid contract bundle contract: {contract_errors}")
@@ -103,13 +213,9 @@ def validate_bundle(bundle: Any) -> dict[str, Any]:
 
 def load_bundle(path: str | Path) -> dict[str, Any]:
     """Load and validate a compiled JSON contract bundle."""
-    bundle_path = Path(path)
-    if bundle_path.is_symlink():
-        raise ContractBundleError("Contract bundle path must not be a symbolic link")
-    try:
-        raw = bundle_path.read_bytes()
-    except OSError as exc:
-        raise ContractBundleError(f"Unable to read contract bundle: {exc}") from None
+    raw = read_file_bounded(
+        path, MAX_BUNDLE_BYTES, label="Contract bundle"
+    )
     try:
         document = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -147,6 +253,8 @@ def _scenario_detail(scenario: dict[str, Any]) -> dict[str, Any]:
 
 class ContractBundleClient:
     """Read-only MCP-like client exposing a validated contract snapshot."""
+
+    origin = "registry_contract_bundle"
 
     def __init__(
         self,
