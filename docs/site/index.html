@@ -1182,7 +1182,7 @@
       return number + ". " + (s.question || s.title || s.id);
     }
     function toolCountLabel(spec) {
-      const tools = spec.tools.length;
+      const tools = (spec.tools || []).length;
       const caps = (spec.capabilities || []).length;
       return "(" + caps + (caps === 1 ? " capability, " : " capabilities, ") +
         tools + (tools === 1 ? " tool)" : " tools)");

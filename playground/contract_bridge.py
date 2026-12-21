@@ -13,6 +13,7 @@ import json
 import os
 import re
 import stat
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -224,6 +225,24 @@ def load_bundle(path: str | Path) -> dict[str, Any]:
     return validate_bundle(document)
 
 
+def has_cyrillic(text: str) -> bool:
+    return any("CYRILLIC" in unicodedata.name(ch, "") for ch in text if not ch.isascii())
+
+
+def _bundle_summary(contract, display_name, product_id):
+    value = contract.get("value") or {}
+    for text in (value.get("summary"), contract.get("summary"), value.get("outcome")):
+        if isinstance(text, str) and text.strip() and text.strip() != "Flat MCP tools":
+            if not has_cyrillic(text):
+                return " ".join(text.split())[:160]
+    count = len(contract.get("capabilities") or [])
+    label = contract.get("name") or display_name
+    if has_cyrillic(label):
+        label = product_id if not has_cyrillic(product_id) else "Product"
+    noun = "capability" if count == 1 else "capabilities"
+    return f"{label[:100]} contract snapshot with {count} {noun}."
+
+
 def _scenario_detail(scenario: dict[str, Any]) -> dict[str, Any]:
     technical = scenario.get("technical_details") or {}
     status_reason = scenario.get("status_reason") or scenario.get("reason")
@@ -298,6 +317,7 @@ class ContractBundleClient:
             or self.contract.get("display_name")
             or str(self.product_id).replace("_", " ").title()
         )
+        self.summary = _bundle_summary(self.contract, self.display_name, self.product_id)
         self.status_note = status_note
         self.bundle_path = str(bundle_path) if bundle_path is not None else None
         self.source_sha256 = self.bundle["source_sha256"]
@@ -360,6 +380,7 @@ class ContractBundleClient:
 
     def _catalog(self) -> dict[str, Any]:
         catalog = copy.deepcopy(self.contract)
+        catalog["summary"] = self.summary
         catalog["ok"] = True
         catalog["product_id"] = self.product_id
         if self.bundle.get("capability_index") is not None:

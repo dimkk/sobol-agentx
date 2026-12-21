@@ -10,8 +10,8 @@ import pytest
 from benchmarks import matryoshka_value_benchmark as mat
 from benchmarks import shadowpacer_value_benchmark as pacer
 from benchmarks.value_common import validate_tool_call
-from playground.discovery import AX, ROOT, Probe, factories, size
-from playground.server import serve
+from playground.discovery import AX, ROOT, Probe, _public_label, brief_index, factories, size
+from playground.server import parse_live_product_arg, serve
 
 from tests.test_contract_registry_and_provenance import _write_bundle
 from tests.test_native_explorer import backend, running  # noqa: F401
@@ -453,7 +453,7 @@ def test_native_and_tool_labels(backend):  # noqa: F811
         specs = [
             get(server, k)[0]["agentx"]
             for k in ("quickstart_release_gate", "demo_editorial_assistant", "matryoshka")
-        ] + [live]
+        ] + [live, {}]
         backend.rows[0]["question"] = "Read /private/data"
         backend.contract["summary"] = "token=" + "sensitive"
         backend.rows.extend(
@@ -485,6 +485,7 @@ def test_native_and_tool_labels(backend):  # noqa: F811
         "(3 capabilities, 8 tools)",
         "(21 capabilities, 26 tools)",
         "(1 capability, 2 tools)",
+        "(0 capabilities, 0 tools)",
     ]
 
 
@@ -505,3 +506,29 @@ def test_invalid_queries_fail_before_discovery():
         ):
             get(server, "matryoshka", "?" + query, 400)
         assert not server.discovery
+
+
+def test_product_id_length_boundary():
+    url = "=http://127.0.0.1:8080"
+    assert parse_live_product_arg("a" * 64 + url).id == "a" * 64
+    with pytest.raises(ValueError, match="Invalid live product"):
+        parse_live_product_arg("a" * 65 + url)
+
+
+@pytest.mark.parametrize("separator", ["%2F", "%5C", "%2f", "%5c"])
+def test_encoded_path_label(separator):
+    assert not _public_label(f"private{separator}data")
+
+
+def test_brief_skips_oversized_entry_without_spending_budget():
+    spec = {
+        "mode": "CONTRACT_SNAPSHOT",
+        "origin": "registry_contract_bundle",
+        "scenarios": [{"id": "first"}, {"id": "second"}],
+        "capabilities": [{"name": "a" * 3000}, {"name": "small"}],
+        "tools": [],
+    }
+    brief = brief_index("p" * 64, spec)
+    assert brief["truncated"] and size(brief) <= 2048
+    assert brief["capability_ids"] == ["small"]
+    assert [row["id"] for row in brief["scenarios"]] == ["first", "second"]

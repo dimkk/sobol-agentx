@@ -33,6 +33,7 @@ from playground.contract_bridge import (  # noqa: E402
     BUNDLE_VERSION,
     MAX_BUNDLE_BYTES,
     READ_ONLY_PROVENANCE,
+    has_cyrillic,
     read_file_bounded,
     validate_bundle,
 )
@@ -170,6 +171,9 @@ def main(argv: list[str] | None = None) -> int:
         choices=sorted(READ_ONLY_PROVENANCE),
         help="Honest read-only provenance (defaults to source read-only value or CONTRACT_SNAPSHOT)",
     )
+    parser.add_argument(
+        "--require-english", action="store_true", help="Reject bundles containing Cyrillic text"
+    )
     args = parser.parse_args(argv)
     try:
         bundle = compile_bundle(
@@ -179,6 +183,9 @@ def main(argv: list[str] | None = None) -> int:
         )
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if args.require_english and has_cyrillic(json.dumps(bundle, ensure_ascii=False)):
+        print("error: bundle contains Cyrillic text", file=sys.stderr)
         return 1
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)

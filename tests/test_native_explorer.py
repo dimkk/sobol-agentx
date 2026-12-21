@@ -247,7 +247,7 @@ def test_pinned_origin_and_credentials(backend, monkeypatch):
         (200, b'{"n":1e999}'),
         (200, b'{"n":Infinity}'),
         (200, b'{"n":"\xff"}'),
-        (200, b"{}" + b" " * 262143),
+        pytest.param(200, b"{}" + b" " * 262143, id="oversized_ws"),
     ],
 )
 def test_reject_redirects_and_invalid_native_json(backend, status, body):
