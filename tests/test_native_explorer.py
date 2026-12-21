@@ -391,10 +391,15 @@ def test_product_contract_and_feedback(backend, capsys):
         backend.calls.clear()
         listed = {p["id"]: p for p in request(server, "/api/products")}
         live = listed["shadowpacer_live"]
-        assert live["registration_mode"] == live["mode"] == "LIVE_NATIVE_AGENTX"
+        assert live["registration_mode"] == "LIVE_NATIVE_AGENTX"
+        assert live["mode"] == live["effective_mode"] == "DEGRADED_UNKNOWN"
         assert live["last_discovery_mode"] == "DEGRADED_UNKNOWN"
         assert request(server, "/api/health")["degraded_products"] == 1
         assert not backend.calls
+        backend.contract["provenance"] = "LIVE"
+        request(server, BASE + "discover")
+        live = next(p for p in request(server, "/api/products") if p["id"] == "shadowpacer_live")
+        assert live["mode"] == live["effective_mode"] == live["last_discovery_mode"] == "LIVE_NATIVE_AGENTX"
 
 
 def test_native_checks_and_no_boundary_invocation(backend):
@@ -892,6 +897,9 @@ def test_state_bounds_and_discovery_failure(tmp_path, monkeypatch):
             server.state.run(str(i), "broken", True)
         assert len(list((tmp_path / "sessions").iterdir())) == 2
         request(server, "/api/products/broken/discover", status=500)
+        broken_row, = request(server, "/api/products")
+        assert broken_row["mode"] == broken_row["effective_mode"] == "DEGRADED_UNKNOWN"
+        assert broken_row["last_discovery_mode"] is None
         assert request(server, "/api/health")["degraded_products"] == 1
         log = tmp_path / "logs/explorer.jsonl"
         assert json.loads(log.read_bytes())["event"] == "discovery_error"

@@ -61,7 +61,7 @@ def results():
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"rows": []}
 
 
-def products(registry, discovery=None):
+def products(registry, discovery=None, degraded=()):
     discovery = discovery or {}
     rows = []
     for key in registry:
@@ -70,14 +70,18 @@ def products(registry, discovery=None):
         origin = getattr(product, "origin", None)
         if not isinstance(origin, str) or not origin:
             origin = ORIGIN_BUILTIN_LIVE if mode == NATIVE else ORIGIN_BUILTIN_SANDBOX
+        last_mode = discovery.get(key, {}).get("agentx", {}).get("mode")
+        effective_mode = (
+            "DEGRADED_UNKNOWN" if key in degraded or last_mode == "DEGRADED_UNKNOWN" else mode
+        )
         row = {
             "id": key,
             "name": getattr(product, "display_name", key.replace("_", " ").title()),
-            # Legacy mode describes registration only. Listing never probes upstream.
-            "mode": mode,
+            "mode": effective_mode,
+            "effective_mode": effective_mode,
             "registration_mode": mode,
             "origin": origin,
-            "last_discovery_mode": discovery.get(key, {}).get("agentx", {}).get("mode"),
+            "last_discovery_mode": last_mode,
         }
         status_note = getattr(product, "status_note", None)
         if status_note:
@@ -547,7 +551,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(health)
         if get and path == "/api/products":
             with self.server.lock:
-                rows = products(self.server.registry, self.server.discovery)
+                rows = products(
+                    self.server.registry, self.server.discovery, self.server.degraded
+                )
             return self.send(rows)
         if get and path == "/api/session":
             return self.send({

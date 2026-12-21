@@ -229,6 +229,14 @@
     #run:hover {
       background: #084c47;
     }
+    .fact-list {
+      padding-left: 1.25rem;
+      line-height: 1.6;
+      overflow-wrap: anywhere;
+    }
+    #report:focus-within #feedbackScenarioLabel {
+      font-weight: 700;
+    }
     #result:empty {
       display: none;
     }
@@ -725,6 +733,9 @@
         <h3>Empirical Product Value Comparisons</h3>
         <p>Plain Model [system prompt + skills] vs Same Model + Product</p>
         <div id="comparisons"></div>
+        <button type="button" id="verificationFeedback" aria-controls="feedback" hidden>
+          Report verification feedback
+        </button>
       </section>
       <section id="feedback" class="block">
         <h2>6. Feedback</h2>
@@ -1356,6 +1367,7 @@
       const live = native();
       $("action").replaceChildren();
       $("receipt").textContent = "No receipt yet.";
+      $("verificationFeedback").hidden = true;
       $("report").hidden = true;
       $("message").value = "";
       $("route").textContent = "Feedback is unavailable for this product.";
@@ -1395,6 +1407,7 @@
         for (const option of options) $(key).add(new Option(option, option));
       }
       $("send").textContent = live ? "Send live feedback" : "Send sandbox feedback";
+      $("verificationFeedback").hidden = false;
       $("report").hidden = false;
       $("send").disabled = false;
       updateFeedbackScenario();
@@ -1404,6 +1417,14 @@
       $("feedbackScenarioLabel").hidden = !attached;
       $("feedbackScenario").value = attached;
     }
+    $("verificationFeedback").onclick = () => {
+      updateFeedbackScenario();
+      $("message").focus({ preventScroll: true });
+      $("feedback").scrollIntoView({
+        behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+        block: "nearest",
+      });
+    };
     function showReceipt(response) {
       $("receipt").replaceChildren(
         node(
@@ -1690,7 +1711,15 @@
         r.result.data?.summary;
       if (typeof summary === "string" && summary.trim())
         items.push(node("p", summary));
-      if (facts.length) items.push(node("h3", facts.slice(0, 7).join("  /  ")));
+      if (facts.length) {
+        const [headline, ...details] = facts.slice(0, 7);
+        items.push(node("h3", headline));
+        if (details.length) {
+          const factList = node("ul", undefined, "fact-list");
+          for (const fact of details) factList.append(node("li", fact));
+          items.push(factList);
+        }
+      }
       for (const text of r.result.honest_limitations ||
         r.result.data?.honest_limitations ||
         [])
