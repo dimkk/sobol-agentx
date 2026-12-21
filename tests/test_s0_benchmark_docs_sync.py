@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import sys
@@ -79,3 +80,115 @@ def test_check_detects_drift_and_write_repairs_idempotently(tmp_path: Path) -> N
     assert again.returncode == 0, again.stdout + again.stderr
     assert "unchanged docs/BENCHMARK_METHODS.md" in again.stdout
     assert doc.read_text(encoding="utf-8") == first_written
+
+
+def test_check_rejects_stale_two_thousand_nine_sixty_eight_figure(tmp_path: Path) -> None:
+    root = make_repo_copy(tmp_path)
+    doc = root / "docs" / "benchmarks" / "s0-discovery-overhead.md"
+    original = doc.read_text(encoding="utf-8")
+    assert "`12,968`" in original
+
+    mutated = original.replace("`12,968`", "`2,968`", 2)
+    assert mutated != original
+    assert "`2,968`" in mutated
+    doc.write_text(mutated, encoding="utf-8", newline="\n")
+
+    drift = run_sync(root, "--check")
+    assert drift.returncode != 0
+    combined = drift.stdout + drift.stderr
+    assert "drifted from artifact" in combined
+    assert "`2,968`" in combined
+    assert "`12,968`" in combined
+
+    repaired = run_sync(root, "--write")
+    assert repaired.returncode == 0, repaired.stdout + repaired.stderr
+    assert doc.read_text(encoding="utf-8") == original
+    assert run_sync(root, "--check").returncode == 0
+
+
+def test_check_rejects_stale_figure_outside_generated_blocks(tmp_path: Path) -> None:
+    root = make_repo_copy(tmp_path)
+    doc = root / "docs" / "benchmarks" / "s0-discovery-overhead.md"
+    original = doc.read_text(encoding="utf-8")
+    mutated = original.replace(
+        "## Reconciled Totals",
+        "Legacy runs reported 2,968 discovery bytes (2968 unformatted).\n\n## Reconciled Totals",
+        1,
+    )
+    assert mutated != original
+    doc.write_text(mutated, encoding="utf-8", newline="\n")
+
+    drift = run_sync(root, "--check")
+    assert drift.returncode != 0
+    combined = drift.stdout + drift.stderr
+    assert "outside generated block" in combined
+    assert "2,968" in combined
+    assert "2968" in combined
+
+    # --write must not bless unmanaged stale prose from outside a managed block.
+    write = run_sync(root, "--write")
+    assert write.returncode != 0
+    write_output = write.stdout + write.stderr
+    assert "outside generated block" in write_output
+    assert "2,968" in write_output
+
+
+def test_check_rejects_unmanaged_score_fraction(tmp_path: Path) -> None:
+    root = make_repo_copy(tmp_path)
+    doc = root / "docs" / "BENCHMARK_METHODS.md"
+    original = doc.read_text(encoding="utf-8")
+    mutated = original.replace(
+        "Every figure below is computed directly",
+        "Both arms previously passed 4/6 checks.\n\nEvery figure below is computed directly",
+        1,
+    )
+    assert mutated != original
+    doc.write_text(mutated, encoding="utf-8", newline="\n")
+
+    drift = run_sync(root, "--check")
+    assert drift.returncode != 0
+    combined = drift.stdout + drift.stderr
+    assert "outside generated block" in combined
+    assert "4/6" in combined
+
+
+def test_write_propagates_artifact_change_across_all_docs(tmp_path: Path) -> None:
+    root = make_repo_copy(tmp_path)
+    artifact_path = root / "benchmarks" / "s0-deterministic-results.json"
+    artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+    for row in artifact["rows"]:
+        if row["product"] == "demo_game_advisor" and row["view"] == "agentx":
+            row["discovery_bytes"] = 13968
+            row["discovery_token_proxy"] = 3492
+    artifact_path.write_text(
+        json.dumps(artifact, indent=2) + "\n", encoding="utf-8", newline="\n"
+    )
+
+    drift = run_sync(root, "--check")
+    assert drift.returncode != 0
+    drift_output = drift.stdout + drift.stderr
+    assert "12,968" in drift_output
+    assert "3,242" in drift_output
+
+    write = run_sync(root, "--write")
+    assert write.returncode == 0, write.stdout + write.stderr
+
+    for rel in ("docs/BENCHMARK_METHODS.md", "docs/benchmarks/s0-discovery-overhead.md"):
+        text = (root / rel).read_text(encoding="utf-8")
+        assert "13,968" in text
+        assert "3,492" in text
+        assert "61,867" in text
+        assert "15,469" in text
+        for stale in ("12,968", "3,242", "60,867", "15,219"):
+            assert stale not in text
+        assert "13,968 + 11,416 + 11,041 + 8,650 + 10,319 + 6,473" in text
+
+    whitepaper = (root / "docs" / "WHITEPAPER.md").read_text(encoding="utf-8")
+    assert "61,867" in whitepaper
+    assert "60,867" not in whitepaper
+
+    dogfood = (root / "docs" / "DOGFOOD-FINDINGS.md").read_text(encoding="utf-8")
+    assert "61,867" in dogfood
+    assert "60,867" not in dogfood
+
+    assert run_sync(root, "--check").returncode == 0

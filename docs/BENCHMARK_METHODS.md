@@ -12,7 +12,9 @@
 
 ### 1.1 Experimental Setup
 
+<!-- BEGIN S0-AUTO-GENERATED: benchmark-methods-setup -->
 S0 ([`benchmarks/s0_harness.py`](../benchmarks/s0_harness.py)) executes six paired deterministic tasks across five products (`demo_game_advisor`, `demo_editorial_assistant`, `matryoshka`, `shadowpacer`, and `quickstart_release_gate`), each against a fresh in-memory application instance.
+<!-- END S0-AUTO-GENERATED: benchmark-methods-setup -->
 
 Both arms (`baseline` and `agentx`) share identical domain handlers, JSON Schema validation, caller permission enforcement, RFC 9457 error envelopes, and lifecycle tools. The flat `baseline` arm removes only the three AgentX protocol tools (`agentx_discover`, `agentx_scenario_detail`, and `agentx_report_feedback`). Full per-run JSON records remain committed at [`benchmarks/s0-deterministic-results.json`](../benchmarks/s0-deterministic-results.json) alongside the standalone microbenchmark note in [`docs/benchmarks/s0-discovery-overhead.md`](benchmarks/s0-discovery-overhead.md).
 

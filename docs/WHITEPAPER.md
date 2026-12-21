@@ -222,10 +222,12 @@ Extraction enforces four strict methodological boundaries ([BENCHMARK_METHODS.md
 
 ### 6.3 S0 Empirical Protocol Overhead (Transparent Negative / Overhead Result)
 
+<!-- BEGIN S0-AUTO-GENERATED: whitepaper-s0-setup -->
 Before running live inference, S0 ([`benchmarks/s0_harness.py`](../benchmarks/s0_harness.py)) measured deterministic wire-level protocol overhead across six scripted tasks on five products (`DETERMINISTIC_SANDBOX`, `sandbox_diagnostic`). The complete, unmodified reconciled tables and per-task rows are archived in [docs/BENCHMARK_METHODS.md (Section 1)](BENCHMARK_METHODS.md#section-1--archived-s0-scripted-protocol-overhead-reconciled), [docs/benchmarks/s0-discovery-overhead.md](benchmarks/s0-discovery-overhead.md), and [`benchmarks/s0-deterministic-results.json`](../benchmarks/s0-deterministic-results.json):
+<!-- END S0-AUTO-GENERATED: whitepaper-s0-setup -->
 
 <!-- BEGIN S0-AUTO-GENERATED: whitepaper-s0-summary -->
-- **Outcome parity (`5/6` vs. `5/6`):** Both arms passed five of six evidence checks and correctly withheld an unverifiable exact-USD figure on the sixth; invalid-input recovery was `1/1` in both arms because both share the same RFC 9457 error envelope.
+- **Outcome parity (`5/6` vs. `5/6`):** Both arms passed five of six evidence checks and correctly withheld an unverifiable exact-USD figure on the remaining task; invalid-input recovery was `1/1` in both arms because both share the same RFC 9457 error envelope.
 - **Measured wire overhead (`11 -> 27` tool calls; `12,841 -> 60,867` discovery bytes):** On deterministic scripted tasks, AgentX added call and byte overhead (`12,841 -> 60,867` discovery response bytes; `2,358 -> 3,012` non-discovery response bytes; `11 -> 27` tool calls including `6` explicit `agentx_report_feedback` calls), reducing calls only on the nested GraphQL task (`4` vs. `5` by avoiding four `graphql_introspect` probes).
 - **Why S0 is an overhead floor, not a value measurement:** S0 executes a deterministic script that already knows protocol conventions and input shapes with zero novice cold-start ambiguity, explicitly calls feedback 6 times, and probes pre-selector detail endpoints sequentially. S0 therefore establishes a transparent negative/overhead result for deterministic scripted calls; it **cannot** measure live verified user goal attainment.
 <!-- END S0-AUTO-GENERATED: whitepaper-s0-summary -->
@@ -269,9 +271,11 @@ To prevent maturity conflation, every product exercising AgentX is tracked expli
 
 ## 7. Limitations & Threats to Validity
 
+<!-- BEGIN S0-AUTO-GENERATED: whitepaper-s0-limitations -->
 1. **Small scripted S0 sample:** Six deterministic tasks across five products cannot generalize to broad real-world tool distributions.
 2. **Eager vs. lazy discovery inflation:** Explorer eagerly loads all scenario details for interactive browsing, while S0 used sequential pre-selector lookups (`cost_evidence` triggered three detail calls). Both inflate discovery bytes compared to targeted `agentx_discover({"scenario_id": "..."})` projections.
 3. **Shared error envelope in S0:** Because baseline and AgentX arms share the same RFC 9457 error envelope, `1/1` invalid-input recovery cannot be attributed to the AgentX scenario index.
+<!-- END S0-AUTO-GENERATED: whitepaper-s0-limitations -->
 4. **No live inference or human acceptance data in repo:** Live paired trials remain `NOT_RUN` and formal human acceptance remains `NOT_EVALUATED`; no claim of live model superiority is made here.
 5. **External host platform limits:** As observed in Nightingale Karaoke, behavioral contract guidance (`company_mode`, `performing_silent`) cannot enforce hardware wake-word suppression when the host voice client exposes no programmatic control API.
 6. **Loopback trust boundary:** AgentX Explorer is designed for local, disposable, or operator-controlled loopback inspection, not multi-tenant internet exposure.
