@@ -5,7 +5,9 @@
 
 ## Overview
 
+<!-- BEGIN S0-AUTO-GENERATED: s0-discovery-setup -->
 S0 runs [six paired deterministic tasks](../../benchmarks/s0-deterministic-results.json) across five products (`demo_game_advisor`, `demo_editorial_assistant`, `matryoshka`, `shadowpacer`, and `quickstart_release_gate`), each starting with a fresh in-memory app instance.
+<!-- END S0-AUTO-GENERATED: s0-discovery-setup -->
 
 Both arms (`baseline` and `agentx`) share identical domain handlers, schema validation, permission enforcement, RFC 9457 error envelopes, and lifecycle tools. The flat baseline arm removes only the three AgentX protocol tools (`agentx_discover`, `agentx_scenario_detail`, and `agentx_report_feedback`).
 
