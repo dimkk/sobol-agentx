@@ -24,6 +24,7 @@ from sobol_agentx.mcp.server import (
     TOOL_REPORT_FEEDBACK_SCHEMA,
     TOOL_SCENARIO_DETAIL_SCHEMA,
 )
+from sobol_agentx.redact import redact_text
 
 BUNDLE_KIND = "agentx.contract_bundle"
 BUNDLE_VERSION = 1
@@ -144,8 +145,8 @@ def read_file_bounded(path, max_bytes, *, label="File") -> bytes:
 
 def _schema_error_text(document: Any, schema: str) -> str:
     envelope = validate_document(document, schema)
-    return "; ".join(
-        f"{item.field_path or '/'}: {item.message}" for item in envelope.errors
+    return redact_text(
+        "; ".join(f"{item.field_path or '/'}: {item.message}" for item in envelope.errors)
     )
 
 
@@ -372,8 +373,8 @@ class ContractBundleClient:
             "ok": False,
             "status": status,
             "code": code,
-            "title": title,
-            "detail": detail or title,
+            "title": redact_text(title),
+            "detail": redact_text(detail or title),
         }
         return self._result(payload, is_error=True)
 
