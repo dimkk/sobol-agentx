@@ -229,12 +229,22 @@ def has_cyrillic(text: str) -> bool:
     return any("CYRILLIC" in unicodedata.name(ch, "") for ch in text if not ch.isascii())
 
 
+def _trim_summary(text, limit=160):
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    head = text[: limit - 3]
+    if " " in head:
+        head = head.rsplit(" ", 1)[0].rstrip()
+    return (head or text[: limit - 3].rstrip()) + "..."
+
+
 def _bundle_summary(contract, display_name, product_id):
     value = contract.get("value") or {}
     for text in (value.get("summary"), contract.get("summary"), value.get("outcome")):
         if isinstance(text, str) and text.strip() and text.strip() != "Flat MCP tools":
             if not has_cyrillic(text):
-                return " ".join(text.split())[:160]
+                return _trim_summary(text)
     count = len(contract.get("capabilities") or [])
     label = contract.get("name") or display_name
     if has_cyrillic(label):

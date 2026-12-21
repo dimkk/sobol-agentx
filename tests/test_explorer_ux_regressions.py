@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
+import re
 import secrets
 import shutil
 import subprocess
@@ -332,3 +335,133 @@ def test_verification_feedback_uses_current_scenario() -> None:
     assert.equal(behavior, "smooth");
     """
     subprocess.run([node, "-e", script], check=True)
+
+
+def test_explorer_about_hides_truncated_outcome_prefix_and_keeps_html_parity():
+    html = (ROOT / "playground/static/index.html").read_text(encoding="utf-8")
+    exported = (ROOT / "docs/site/index.html").read_text(encoding="utf-8")
+    assert exported == html.replace('data-replay="no"', 'data-replay="yes"')
+    assert "function summaryIsOutcomePrefix(summary, outcomeText)" in html
+    assert "!summaryIsOutcomePrefix(summary, outcomeText)" in html
+
+
+def test_explorer_summary_prefix_helper_dedupes():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is needed to exercise the Explorer helpers")
+    html = (ROOT / "playground/static/index.html").read_text(encoding="utf-8")
+    helper = html[
+        html.index("function summaryIsOutcomePrefix(") : html.index("function draw()")
+    ]
+    script = (
+        helper
+        + """
+    console.log(JSON.stringify({
+      empty: summaryIsOutcomePrefix("", "Long outcome text"),
+      equal: summaryIsOutcomePrefix("Long outcome text", "Long outcome text"),
+      truncated: summaryIsOutcomePrefix("Long outcome...", "Long outcome text"),
+      plainPrefix: summaryIsOutcomePrefix("Long outcome", "Long outcome text"),
+      ellipsis: summaryIsOutcomePrefix("Long outcome\\u2026", "Long outcome text"),
+      distinct: summaryIsOutcomePrefix("Different summary", "Long outcome text"),
+    }));
+    """
+    )
+    output = subprocess.run(
+        [node, "-e", script],
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+    )
+    assert json.loads(output.stdout) == {
+        "empty": False,
+        "equal": True,
+        "truncated": True,
+        "plainPrefix": False,
+        "ellipsis": True,
+        "distinct": False,
+    }
+
+
+def test_explorer_summary_prefix_helper_preserves_distinct_and_partial_word_prefixes():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is needed to exercise the Explorer helpers")
+    for path in (ROOT / "playground/static/index.html", ROOT / "docs/site/index.html"):
+        html = path.read_text(encoding="utf-8")
+        helper = html[
+            html.index("function summaryIsOutcomePrefix(") : html.index("function draw()")
+        ]
+        script = (
+            helper
+            + """
+    console.log(JSON.stringify({
+      distinctNumeric: summaryIsOutcomePrefix("Pay $10", "Pay $100 per month"),
+      truncatedPartialNumeric: summaryIsOutcomePrefix("Pay $10...", "Pay $100 per month"),
+      decimalPlain: summaryIsOutcomePrefix("Pay $10", "Pay $10.99 per month"),
+      decimalTruncated: summaryIsOutcomePrefix("Pay $10...", "Pay $10.99 per month"),
+      thousandsTruncated: summaryIsOutcomePrefix("Pay $10...", "Pay $10,000 per month"),
+      cafPlain: summaryIsOutcomePrefix("Caf", "Caf\\u00e9 booking"),
+      cafTruncated: summaryIsOutcomePrefix("Caf...", "Caf\\u00e9 booking"),
+      partialWordTruncated: summaryIsOutcomePrefix("Run...", "Running tests"),
+      partialWordPlain: summaryIsOutcomePrefix("Run", "Running fast"),
+      trueWordBoundaryTruncated: summaryIsOutcomePrefix(
+        "Faithful translation...",
+        "Faithful translation of owner intent",
+      ),
+      trueWordBoundaryEllipsis: summaryIsOutcomePrefix(
+        "Faithful translation\\u2026",
+        "Faithful translation of owner intent",
+      ),
+      normalizedWhitespace: summaryIsOutcomePrefix(
+        "  Faithful   translation... ",
+        "Faithful   translation\\nof owner intent",
+      ),
+      exactWhitespace: summaryIsOutcomePrefix("Exact match", "Exact   match"),
+      distinctNoNumeric: summaryIsOutcomePrefix("Pay", "Payment due"),
+    }));
+    """
+        )
+        output = subprocess.run(
+            [node, "-e", script],
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            check=True,
+            capture_output=True,
+            encoding="utf-8",
+        )
+        assert json.loads(output.stdout) == {
+            "distinctNumeric": False,
+            "truncatedPartialNumeric": False,
+            "decimalPlain": False,
+            "decimalTruncated": False,
+            "thousandsTruncated": False,
+            "cafPlain": False,
+            "cafTruncated": False,
+            "partialWordTruncated": False,
+            "partialWordPlain": False,
+            "trueWordBoundaryTruncated": True,
+            "trueWordBoundaryEllipsis": True,
+            "normalizedWhitespace": True,
+            "exactWhitespace": True,
+            "distinctNoNumeric": False,
+        }
+
+
+def test_explorer_static_html_parity_and_csp_hash_match():
+    html = (ROOT / "playground/static/index.html").read_bytes()
+    exported = (ROOT / "docs/site/index.html").read_bytes()
+    assert exported == html.replace(b'data-replay="no"', b'data-replay="yes"')
+    server = serve(host="127.0.0.1", port=0)
+    thread = _running(server)
+    try:
+        response, body = _get(server.server_port, "/")
+        assert response.status == 200
+        csp = response.getheader("Content-Security-Policy")
+        for tag in (b"style", b"script"):
+            (block,) = re.findall(b"<" + tag + b">(.*?)</" + tag + b">", body, re.S)
+            digest = base64.b64encode(hashlib.sha256(block).digest()).decode("ascii")
+            assert f"{tag.decode()}-src 'sha256-{digest}'" in csp
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()

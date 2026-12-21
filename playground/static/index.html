@@ -1188,6 +1188,19 @@
         tools + (tools === 1 ? " tool)" : " tools)");
     }
 
+    function summaryIsOutcomePrefix(summary, outcomeText) {
+      const normalize = (value) => String(value || "").replace(/\s+/g, " ").trim();
+      const text = normalize(summary);
+      const outcome = normalize(outcomeText);
+      if (!text || !outcome) return false;
+      if (text === outcome) return true;
+      if (!/(?:\.\.\.|\u2026)$/.test(text)) return false;
+      const stem = text.replace(/(?:\.\.\.|\u2026)$/, "").trim();
+      if (!stem || !outcome.startsWith(stem)) return false;
+      const rest = outcome.slice(stem.length);
+      return rest === "" || /^\s/.test(rest);
+    }
+
     function draw() {
       clear();
       spec = specs.agentx;
@@ -1197,7 +1210,10 @@
       const value = spec.value;
       const outcomeText = value?.outcome || "";
       const summary = spec.summary || outcomeText;
-      const summaryText = summary && summary !== outcomeText ? summary : "";
+      const summaryText =
+        summary && summary !== outcomeText && !summaryIsOutcomePrefix(summary, outcomeText)
+          ? summary
+          : "";
       $("about").textContent = [
         summaryText,
         replay
