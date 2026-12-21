@@ -260,6 +260,18 @@ class _CheckedJsonlFileFeedbackSink(JsonlFileFeedbackSink):
         super().write(event)
 
 
+class _StateFeedbackSink(_CheckedJsonlFileFeedbackSink):
+    """Require verified private permissions before writing state-managed feedback."""
+
+    def _harden(self, fd):
+        # The file may have been replaced since the previous append.
+        if os.name == "nt":
+            self._acl_state = "pending"
+        super()._harden(fd)
+        if not self.security_diagnostics()["hardened"]:
+            raise OSError("Private feedback permissions unavailable")
+
+
 class ContractBundleClient:
     """Read-only MCP-like client exposing a validated contract snapshot."""
 
@@ -272,6 +284,7 @@ class ContractBundleClient:
         product_id: str | None = None,
         display_name: str | None = None,
         feedback_path: str | Path | None = None,
+        private_feedback: bool = False,
         status_note: str | None = None,
         bundle_path: str | Path | None = None,
     ) -> None:
@@ -290,7 +303,8 @@ class ContractBundleClient:
         self.source_sha256 = self.bundle["source_sha256"]
         self._feedback_router: FeedbackRouter | None = None
         if feedback_path is not None:
-            sink = _CheckedJsonlFileFeedbackSink(str(feedback_path))
+            sink_type = _StateFeedbackSink if private_feedback else _CheckedJsonlFileFeedbackSink
+            sink = sink_type(feedback_path)
             version = self.contract.get("version") or self.contract.get("product_version") or "0.0.0"
             self._feedback_router = FeedbackRouter(sink, product_version=str(version))
 

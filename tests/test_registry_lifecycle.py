@@ -2,14 +2,17 @@
 
 import hashlib
 import json
+import os
 import secrets
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
 
 import pytest
-from playground.server import serve
+from playground.server import main, serve
 
+import sobol_agentx.feedback as feedback_module
 from tests.test_contract_registry_and_provenance import (
     _write_bundle,
     _write_registry,
@@ -199,3 +202,98 @@ def test_reload_rejects_feedback_overlapping_lifecycle_log(tmp_path):
         original = server.registry
         assert server.update_registry()[1] == 400
         assert server.registry is original
+
+
+@pytest.mark.parametrize("flag,env,expected", [
+    (None, None, "unknown"),
+    (None, "A" * 40, "A" * 40),
+    ("abc1234", "abcdef0", "abc1234"),
+])
+def test_release_cli(tmp_path, monkeypatch, flag, env, expected):
+    key = "AGENTX_EXPLORER_RELEASE_SHA"
+    monkeypatch.delenv(key, raising=False)
+    if env:
+        monkeypatch.setenv(key, env)
+    argv = ["--port", "0", "--state-dir", str(tmp_path)]
+    if flag:
+        argv.extend(["--release-sha", flag])
+    original = ThreadingHTTPServer.serve_forever
+
+    def inspect(server):
+        monkeypatch.setattr(ThreadingHTTPServer, "serve_forever", original)
+        with running(server):
+            for route in ("/health", "/api/health"):
+                assert request(server, route)["release_sha"] == expected
+            assert json.loads((tmp_path / "manifest.json").read_bytes())["release_sha"] == expected
+
+    monkeypatch.setattr(ThreadingHTTPServer, "serve_forever", inspect)
+    monkeypatch.setattr("signal.signal", lambda *args: None)
+    main(argv)
+
+
+@pytest.mark.parametrize("bad", ["", "abc123", "a" * 41, "../abc1234", "abcdefg", "abcdef0\n", "\uff11abcdef"])
+def test_invalid_release(tmp_path, monkeypatch, bad):
+    with pytest.raises(ValueError, match="Invalid Explorer release SHA"):
+        main(["--port", "0", "--state-dir", str(tmp_path), "--release-sha", bad])
+    monkeypatch.setenv("AGENTX_EXPLORER_RELEASE_SHA", bad)
+    with pytest.raises(ValueError, match="Invalid Explorer release SHA"):
+        serve(port=0, state_dir=tmp_path)
+    assert not list(tmp_path.iterdir())
+
+
+def test_default_feedback_history(tmp_path):
+    items = entries(tmp_path)
+    del items[0]["feedback_path"]
+    registry = _write_registry(tmp_path, items)
+    state = tmp_path / "state"
+    log = state / "feedback" / "retired.jsonl"
+    canary = secrets.token_hex(18)
+    body = {"summary": "Bearer " + canary, "category": "other", "severity": "low"}
+    with running(serve(port=0, registry={}, registry_file=registry, state_dir=state)) as server:
+        discovery = request(server, PRODUCT + "discover")
+        assert discovery["agentx"]["feedback"]["enabled"]
+        receipt = request(server, PRODUCT + "feedback", body)
+        history = log.read_bytes()
+        assert receipt["receipt_id"] in history.decode()
+        assert canary.encode() not in history and b"[REDACTED]" in history
+        if os.name == "nt":
+            sddl = feedback_module._windows_dacl_sddl(log)
+            assert sddl and "D:P" in sddl
+        else:
+            assert log.stat().st_mode & 0o777 == 0o600
+        for data in (discovery, receipt, request(server, "/api/products"),
+                     request(server, "/health"), json.loads((state / "manifest.json").read_bytes())):
+            assert tmp_path.name not in json.dumps(data)
+        request(server, RELOAD, {})
+        assert log.read_bytes() == history
+        request(server, PRODUCT + "offboard", {})
+        assert log.read_bytes() == history
+        request(server, RELOAD, {})
+        assert request(server, PRODUCT + "discover")["agentx"]["feedback"]["enabled"]
+        assert log.read_bytes() == history
+
+
+def test_default_feedback_rejects_reparse(tmp_path, monkeypatch):
+    items = entries(tmp_path)
+    del items[0]["feedback_path"]
+    registry = _write_registry(tmp_path, items)
+    state = tmp_path / "state"
+    folder = state / "feedback"
+    folder.mkdir(parents=True)
+    original = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        info = original(path, *args, **kwargs)
+        if path == folder:
+            from types import SimpleNamespace
+            return SimpleNamespace(st_mode=info.st_mode, st_file_attributes=0x400)
+        return info
+
+    with running(serve(port=0, registry={}, registry_file=registry, state_dir=state)) as server:
+        monkeypatch.setattr(os, "lstat", lstat)
+        request(server, RELOAD, {}, 400)
+        body = {"summary": "blocked", "category": "other", "severity": "low"}
+        assert request(server, PRODUCT + "feedback", body)["code"] == "E_FEEDBACK_SINK_FAILED"
+        assert not list(folder.iterdir())
+    with pytest.raises(ValueError, match="reparse"):
+        serve(port=0, registry={}, registry_file=registry, state_dir=state)
