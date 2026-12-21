@@ -280,6 +280,73 @@ def test_check_rejects_figure_in_whitepaper_51_readme_and_headings(tmp_path: Pat
         assert "outside generated block" in combined, name
 
 
+def test_check_rejects_stale_figure_in_readme_intro(tmp_path: Path) -> None:
+    root = make_repo_copy(tmp_path)
+    doc = root / "README.md"
+    original = doc.read_text(encoding="utf-8")
+    title = "# Sobol AgentX — a UI framework for LLMs\n"
+    assert title in original
+    mutated = original.replace(
+        title,
+        title + "\nS0 discovery bytes totaled 2,968.\n",
+        1,
+    )
+    assert mutated != original
+    doc.write_text(mutated, encoding="utf-8", newline="\n")
+
+    drift = run_sync(root, "--check")
+    assert drift.returncode == 1
+    combined = drift.stdout + drift.stderr
+    assert "2,968" in combined
+    assert "outside generated block" in combined
+
+
+def test_check_rejects_stale_figure_in_readme_heading_before_section(tmp_path: Path) -> None:
+    root = make_repo_copy(tmp_path)
+    doc = root / "README.md"
+    original = doc.read_text(encoding="utf-8")
+    marker = "## How AgentX Measures Value"
+    assert marker in original
+    mutated = original.replace(
+        marker,
+        "## S0 Benchmark (2,968 bytes)\n\n" + marker,
+        1,
+    )
+    assert mutated != original
+    doc.write_text(mutated, encoding="utf-8", newline="\n")
+
+    drift = run_sync(root, "--check")
+    assert drift.returncode == 1
+    combined = drift.stdout + drift.stderr
+    assert "2,968" in combined
+    assert "outside generated block" in combined
+
+
+def test_check_rejects_stale_figure_in_benchmark_methods_title(tmp_path: Path) -> None:
+    root = make_repo_copy(tmp_path)
+    doc = root / "docs" / "BENCHMARK_METHODS.md"
+    original = doc.read_text(encoding="utf-8")
+    title = (
+        "# AgentX Benchmark Methods, Archived S0 Overhead, "
+        "and Paired Live Evaluation Protocol"
+    )
+    assert title in original
+    mutated = original.replace(
+        title,
+        "# AgentX Benchmark Methods, Archived S0 Overhead (2,968 bytes), "
+        "and Paired Live Evaluation Protocol",
+        1,
+    )
+    assert mutated != original
+    doc.write_text(mutated, encoding="utf-8", newline="\n")
+
+    drift = run_sync(root, "--check")
+    assert drift.returncode == 1
+    combined = drift.stdout + drift.stderr
+    assert "2,968" in combined
+    assert "outside generated block" in combined
+
+
 def test_write_generates_distinct_unequal_score_narrative(tmp_path: Path) -> None:
     root = make_repo_copy(tmp_path)
     artifact_path = root / "benchmarks" / "s0-deterministic-results.json"

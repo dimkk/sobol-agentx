@@ -59,12 +59,15 @@ WORD_NUMBERS = {
 
 # Regions where S0 figures are expected. Each entry maps a doc path to one or
 # more (start_marker, end_marker) slices; docs without an entry are scanned in
-# full. Anything outside a generated block and inside these slices (including
-# headings and prose) must not contain an unmanaged numeric S0 summary figure.
+# full. A `None` start marker means the document starts at line 0, and a `None`
+# end marker means the slice runs to EOF. Anything outside a generated block
+# and inside these slices (including titles, headings and prose) must not
+# contain an unmanaged numeric S0 summary figure.
 DOC_SCOPES = {
-    "README.md": (("## How AgentX Measures Value", None),),
-    "docs/BENCHMARK_METHODS.md": (("## Section 1", "## Section 2"),),
+    "README.md": ((None, None),),
+    "docs/BENCHMARK_METHODS.md": ((None, "## Section 2"),),
     "docs/WHITEPAPER.md": (
+        (None, "## 1."),
         ("### 5.1", "### 5.2"),
         ("### 6.3", "### 6.4"),
         ("## 7.", "## 8."),
@@ -91,6 +94,13 @@ STALE_FIGURE_PATTERN = re.compile(
 
 # Numeric identifiers that are not S0 metrics: RFC 9457 (Problem Details).
 ALLOWED_NUMERIC_LITERALS = {"9457"}
+
+# Per-document non-S0 literals that appear in scanned prose but are unrelated to
+# the S0 artifact (e.g. local port, schema/buffer limits, publication year).
+ALLOWED_NUMERIC_LITERALS_BY_DOC = {
+    "README.md": {"18445", "2,048", "4,096"},
+    "docs/WHITEPAPER.md": {"2026"},
+}
 
 
 class SyncError(RuntimeError):
@@ -580,14 +590,18 @@ def _scope_text(rel: str, text: str) -> tuple[str, list[str]]:
     chunks: list[str] = []
     problems: list[str] = []
     for start_marker, end_marker in scopes:
-        start = text.find(start_marker)
-        if start == -1:
-            problems.append(f"{rel}: missing S0 guard scope start marker '{start_marker}'")
-            continue
+        if start_marker is None:
+            start = 0
+        else:
+            start = text.find(start_marker)
+            if start == -1:
+                problems.append(f"{rel}: missing S0 guard scope start marker '{start_marker}'")
+                continue
         if end_marker is None:
             chunks.append(text[start:])
             continue
-        end = text.find(end_marker, start + len(start_marker))
+        search_from = start + (0 if start_marker is None else len(start_marker))
+        end = text.find(end_marker, search_from)
         if end == -1:
             problems.append(f"{rel}: missing S0 guard scope end marker '{end_marker}'")
             continue
@@ -598,9 +612,12 @@ def _scope_text(rel: str, text: str) -> tuple[str, list[str]]:
 def check_stale_figures(rel: str, text: str) -> list[str]:
     scoped, problems = _scope_text(rel, text)
     cleaned = _strip_benign_markup(scoped)
+    allowed_literals = ALLOWED_NUMERIC_LITERALS | ALLOWED_NUMERIC_LITERALS_BY_DOC.get(
+        rel, set()
+    )
     for match in STALE_FIGURE_PATTERN.finditer(cleaned):
         literal = match.group(0)
-        if literal in ALLOWED_NUMERIC_LITERALS:
+        if literal in allowed_literals:
             continue
         line_no = cleaned.count("\n", 0, match.start()) + 1
         problems.append(
