@@ -12,6 +12,7 @@ import signal
 import threading
 import time
 from collections import Counter, OrderedDict
+from contextlib import ExitStack
 from dataclasses import dataclass
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -195,6 +196,7 @@ def register_live_product(registry, spec, *, origin=ORIGIN_BUILTIN_LIVE):
 
     live.backend_mode = NATIVE
     live.display_name = label
+    live.registration = spec
     live.origin = origin
     registry[spec.id] = live
     return spec.id
@@ -304,6 +306,8 @@ def register_contract_product(registry, spec, registry_dir):
     contract.backend_mode = client.provenance
     contract.display_name = client.display_name
     contract.status_note = spec.status_note
+    contract.registration = (spec, bundle)
+    contract.feedback_path = spec.feedback_path
     contract.origin = ORIGIN_REGISTRY_CONTRACT_BUNDLE
     registry[spec.id] = contract
     return spec.id
@@ -356,6 +360,22 @@ def register_registry_file(registry, path, *, metadata=None):
     return added
 
 
+def _check_feedback_paths(registry, state_dir):
+    """State writes and rotation must never target a product feedback file."""
+    if state_dir is None:
+        return
+    root = Path(state_dir).absolute()
+    for factory in registry.values():
+        feedback = getattr(factory, "feedback_path", None)
+        if feedback and Path(feedback).is_relative_to(root):
+            relative = Path(feedback).relative_to(root)
+            if relative in {
+                Path("manifest.json"), Path("explorer.pid"), Path(".explorer.lock"),
+                Path("logs/explorer.jsonl"), Path("logs/explorer.jsonl.1"),
+            } or relative.parent == Path("sessions"):
+                raise ValueError("Feedback path conflicts with Explorer state")
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 15
 
@@ -401,15 +421,14 @@ class Handler(BaseHTTPRequestHandler):
         ):
             return self.send({"error": "Local origin required"}, 403)
         path = urlsplit(self.path).path
-        registry = self.server.registry
         get = self.command == "GET"
         if get and path == "/":
             if self.server.local_session:
                 self.local_session = True
             return self.send(self.server.html)
         if get and path in ("/health", "/api/health"):
-            return self.send(
-                {
+            with self.server.lock:
+                health = {
                     "status": "ok",
                     "pid": os.getpid(),
                     "started_at_utc": self.server.started_at_utc,
@@ -417,51 +436,35 @@ class Handler(BaseHTTPRequestHandler):
                     "state_dir_enabled": self.server.state is not None,
                     "products_by_origin": self.server.origins,
                     "degraded_products": len(self.server.degraded),
-                    "products_count": len(registry),
+                    "products_count": len(self.server.registry),
                     "token_required": not self.server.local_session,
                 }
-            )
+            return self.send(health)
         if get and path == "/api/products":
-            return self.send(products(registry, self.server.discovery))
+            with self.server.lock:
+                rows = products(self.server.registry, self.server.discovery)
+            return self.send(rows)
         if get and path == "/api/session":
             return self.send({"token_required": not self.server.local_session})
         if get and path == "/api/s0/results":
             return self.send(results())
+        reload_file = path == "/api/products/reload-registry"
         parts = path.split("/")
-        if len(parts) != 5 or parts[1:3] != ["api", "products"] or parts[3] not in registry:
-            return self.send({"error": "Unknown endpoint"}, 404)
-        key, action = parts[3:]
-        if action not in (("discover",) if get else ("run", "reset", "feedback")):
-            return self.send({"error": "Invalid method"}, 405)
-        native = getattr(registry[key], "backend_mode", None) == NATIVE
-        if get:
-            with self.server.discovery_locks[key]:
-                if native or key not in self.server.discovery:
-                    try:
-                        app = registry[key]()
-                        agentx = discover(app)
-                        views = {
-                            "agentx": agentx,
-                            "baseline": discover(
-                                app, "baseline", native_spec=agentx if native else None
-                            ),
-                        }
-                    except Exception:
-                        self.server.discovery.pop(key, None)
-                        self.server.degraded.add(key)
-                        if self.server.state:
-                            self.server.state.event("discovery_error", key)
-                        raise
-                    self.server.discovery[key] = views
-                    if agentx.get("mode") == "DEGRADED_UNKNOWN":
-                        self.server.degraded.add(key)
-                        if self.server.state:
-                            self.server.state.event("discovery_degraded", key)
-                    else:
-                        self.server.degraded.discard(key)
-                response = self.server.discovery[key]
-            return self.send(response)
-
+        if reload_file:
+            if get:
+                return self.send({"error": "Invalid method"}, 405)
+            key, action = None, "reload"
+        else:
+            if len(parts) != 5 or parts[1:3] != ["api", "products"]:
+                return self.send({"error": "Unknown endpoint"}, 404)
+            key, action = parts[3:]
+            with self.server.lock:
+                gate = self.server.product_locks.get(key)
+            if gate is None:
+                return self.send({"error": "Unknown product"}, 404)
+            if action not in (("discover",) if get else ("run", "reset", "feedback", "offboard")):
+                return self.send({"error": "Invalid method"}, 405)
+        data = None
         if not get:
             supplied = self.headers.get("X-AgentX-Token", "")
             if not supplied:
@@ -473,18 +476,65 @@ class Handler(BaseHTTPRequestHandler):
                 supplied = cookie.value if cookie else ""
             if not supplied.isascii() or not hmac.compare_digest(supplied, self.server.session_token):
                 return self.send({"error": "Valid session token required"}, 401)
-        length = int(self.headers.get("Content-Length", 0))
-        if not 0 < length <= 65536 or self.headers.get_content_type() != "application/json":
-            return self.send({"error": "Expected a JSON body up to 64 KiB"}, 400)
-        data = strict_json(self.rfile.read(length))
-        if not isinstance(data, dict):
-            raise ValueError
+            length = int(self.headers.get("Content-Length", 0))
+            if not 0 < length <= 65536 or self.headers.get_content_type() != "application/json":
+                return self.send({"error": "Expected a JSON body up to 64 KiB"}, 400)
+            data = strict_json(self.rfile.read(length))
+            if not isinstance(data, dict):
+                raise ValueError
+        if action in ("reload", "offboard"):
+            if data:
+                raise ValueError
+            return self.send(*self.server.update_registry(key))
+
+        # Never wait for a request body or write a socket while holding a gate.
+        with gate:
+            with self.server.lock:
+                current = self.server.product_locks.get(key) is gate
+                factory = self.server.registry.get(key)
+            if current:
+                response = self.product_request(key, factory, action, data)
+        if not current:
+            return self.send({"error": "Registration changed"}, 404)
+        self.send(response)
+
+    def product_request(self, key, factory, action, data):
+        native = getattr(factory, "backend_mode", None) == NATIVE
+        if action == "discover":
+            with self.server.lock:
+                if not native and key in self.server.discovery:
+                    return self.server.discovery[key]
+            try:
+                app = factory()
+                agentx = discover(app)
+                views = {
+                    "agentx": agentx,
+                    "baseline": discover(app, "baseline", native_spec=agentx if native else None),
+                }
+            except Exception:
+                with self.server.lock:
+                    self.server.discovery.pop(key, None)
+                    self.server.degraded.add(key)
+                if self.server.state:
+                    self.server.state.event("discovery_error", key)
+                raise
+            degraded = agentx.get("mode") == "DEGRADED_UNKNOWN"
+            with self.server.lock:
+                self.server.discovery[key] = views
+                if degraded:
+                    self.server.degraded.add(key)
+                else:
+                    self.server.degraded.discard(key)
+            if degraded and self.server.state:
+                self.server.state.event("discovery_degraded", key)
+            return views
+
         if native:
-            registry[key]().check_public(data)
+            factory().check_public(data)
         if native and action == "reset":
-            with self.server.discovery_locks[key]:
+            with self.server.lock:
                 self.server.discovery.pop(key, None)
-            return self.send({"reset": True, "mode": "LIVE_READ_ONLY_CACHE_CLEAR"})
+            return {"reset": True, "mode": "LIVE_READ_ONLY_CACHE_CLEAR"}
         with self.server.lock:
             sessions = self.server.sessions
             cookie = SimpleCookie(self.headers.get("Cookie", "")).get("agentx")
@@ -496,9 +546,12 @@ class Handler(BaseHTTPRequestHandler):
             if len(sessions) > 64:
                 sessions.popitem(last=False)
         with lock:
-            if key not in store or action == "reset":
-                store[key] = registry[key]()
-            app = store[key]
+            with self.server.lock:
+                app = store.get(key)
+            if app is None or action == "reset":
+                app = factory()
+                with self.server.lock:
+                    store[key] = app
             if action == "reset":
                 response = {"reset": True}
             elif action == "feedback":
@@ -520,7 +573,7 @@ class Handler(BaseHTTPRequestHandler):
         if action == "run" and self.server.state:
             digest = hashlib.sha256(self.sid.encode()).hexdigest()
             self.server.state.run(digest, key, response.get("passed"))
-        self.send(response)
+        return response
 
     def do_GET(self):
         try:
@@ -539,6 +592,61 @@ class _SandboxHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
     state = None
+
+    def update_registry(self, key=None):
+        # Serialize writers while readers keep using the last validated snapshot.
+        with self.admin_lock:
+            metadata = self.metadata
+            if key is None:
+                if self.registry_file is None:
+                    return {"error": "No registry file configured"}, 409
+                staged = dict(self.protected)
+                metadata = {}
+                try:
+                    register_registry_file(staged, self.registry_file, metadata=metadata)
+                    if self.state:
+                        _check_feedback_paths(staged, self.state.pid.parent)
+                except (ValueError, OSError, TypeError, RecursionError):
+                    return {"error": "Invalid registry file"}, 400
+                for name in staged.keys() & self.registry.keys() - self.protected.keys():
+                    if staged[name].registration == self.registry[name].registration:
+                        staged[name] = self.registry[name]
+            else:
+                if key in self.protected:
+                    return {"error": "Protected product"}, 403
+                if key not in self.registry:
+                    return {"error": "Unknown product"}, 404
+                staged = dict(self.registry)
+                del staged[key]
+
+            rows = products(staged)
+            changed = [k for k, old in self.registry.items() if staged.get(k) is not old]
+            removed = sorted(self.registry.keys() - staged.keys())
+            # Drain only replaced/removed products. Requests already queued on
+            # an obsolete gate recheck its identity before touching a client.
+            with ExitStack() as stack:
+                for name in changed:
+                    stack.enter_context(self.product_locks[name])
+                with self.lock:
+                    if self.state:
+                        self.state.manifest(metadata, rows)
+                    for name in changed:
+                        self.discovery.pop(name, None)
+                        self.degraded.discard(name)
+                        del self.product_locks[name]
+                        for _, store in self.sessions.values():
+                            store.pop(name, None)
+                    for name in staged.keys() - self.product_locks.keys():
+                        self.product_locks[name] = threading.Lock()
+                    self.registry = staged
+                    self.metadata = metadata
+                    self.origins = Counter(row["origin"] for row in rows)
+                if self.state:
+                    for name in removed:
+                        self.state.event("product_offboarded", name)
+                    if key is None:
+                        self.state.event("registry_reloaded")
+            return {"offboarded": removed, "products_count": len(rows)}, 200
 
     def server_close(self):
         try:
@@ -564,8 +672,9 @@ def serve(
     if state_dir is None:
         state_dir = os.environ.get("AGENTX_EXPLORER_STATE_DIR")
     metadata = {} if registry_file is not None else None
+    file_ids = []
     if registry_file is not None:
-        register_registry_file(registry, registry_file, metadata=metadata)
+        file_ids = register_registry_file(registry, registry_file, metadata=metadata)
     if shadowpacer_url is not None:
         register_live_product(
             registry,
@@ -578,6 +687,7 @@ def serve(
         )
     for spec in live_products or ():
         register_live_product(registry, spec)
+    _check_feedback_paths(registry, state_dir)
     token = api_token if api_token is not None else os.environ.get("AGENTX_EXPLORER_TOKEN")
     local_session = token is None
     if local_session:
@@ -597,7 +707,11 @@ def serve(
         f"connect-src 'self'; style-src 'sha256-{digest(b'style')}'; script-src 'sha256-{digest(b'script')}'"
     )
     server.discovery = {}
-    server.discovery_locks = {key: threading.Lock() for key in server.registry}
+    server.admin_lock = threading.Lock()
+    server.registry_file = registry_file
+    server.metadata = metadata
+    server.protected = {k: v for k, v in registry.items() if k not in file_ids}
+    server.product_locks = {key: threading.Lock() for key in server.registry}
     server.sessions = OrderedDict()
     server.lock = threading.Lock()
     server.local_session = local_session

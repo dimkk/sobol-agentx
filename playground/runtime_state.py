@@ -109,18 +109,8 @@ class ExplorerState:
             _checked(self.log)
             _atomic(self.pid, identity)
             try:
-                _atomic(
-                    root / "manifest.json",
-                    {
-                        **identity,
-                        "state_dir_schema_version": 1,
-                        "registry_file": registry_file,
-                        "products": [
-                            {field: row[field] for field in ("id", "origin", "mode")}
-                            for row in products
-                        ],
-                    },
-                )
+                self.identity = identity
+                self.manifest(registry_file, products)
                 self.event("startup")
             except BaseException:
                 _checked(self.pid).unlink(missing_ok=True)
@@ -128,6 +118,23 @@ class ExplorerState:
         except BaseException:
             self.owner.close()
             raise
+
+    def manifest(self, registry_file, products):
+        with self.guard:
+            if self.owner.closed:
+                raise RuntimeError("Explorer state closed")
+            _atomic(
+                self.pid.parent / "manifest.json",
+                {
+                    **self.identity,
+                    "state_dir_schema_version": 1,
+                    "registry_file": registry_file,
+                    "products": [
+                        {field: row[field] for field in ("id", "origin", "mode")}
+                        for row in products
+                    ],
+                },
+            )
 
     def event(self, event, product=None):
         with self.guard:

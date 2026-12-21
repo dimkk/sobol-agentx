@@ -100,7 +100,7 @@ Explorer keeps state in memory by default. To supervise a local instance, pass
 `--state-dir <private-directory>` or set `AGENTX_EXPLORER_STATE_DIR`. Use a dedicated
 directory writable only by the operator, without symlinks or junctions. A process
 lock protects the directory. Clean shutdown removes `explorer.pid`, and the next
-start can recover a dead PID. The startup snapshot in `manifest.json` records
+start can recover a dead PID. The current snapshot in `manifest.json` records
 registration modes and the registry SHA-256 digest. The directory also retains
 two generations of 256 KiB lifecycle logs and up to 64 run summaries in `sessions/`.
 Session cookies, request bodies and results are excluded.
@@ -109,6 +109,19 @@ Session cookies, request bodies and results are excluded.
 product counts by origin and a degraded product count without probing backends.
 A failed or degraded discovery counts until a successful refresh. Undiscovered
 products have no verified live status.
+
+With `--registry-file`, send an empty JSON object (`{}`) using the same Explorer
+session cookie or `X-AgentX-Token` as other writes. Both operations are local.
+
+- `POST /api/products/reload-registry` validates the complete file and bundles
+  before replacing registrations. Invalid input leaves the active set intact.
+- `POST /api/products/{id}/offboard` removes one file registration from memory.
+  Startup products are protected. Remove the entry from the file too if it
+  should stay offline across reloads and restarts.
+
+Both operations retire removed clients and caches, leave feedback JSONL history
+on disk, and return 404 on subsequent requests for removed products. The manifest
+lists active products and retains the digest of the last loaded file.
 
 For a core-only local install use `python -m pip install .` (the registry equivalent `pip install sobol-agentx` assumes publication; current package version is `0.1.0`).
 
