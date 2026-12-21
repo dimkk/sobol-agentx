@@ -1,7 +1,11 @@
 """Offline checks for the optional native Explorer product."""
 
+import hashlib
 import json
+import os
 import secrets
+import subprocess
+import sys
 import threading
 from contextlib import contextmanager
 from http.client import HTTPConnection
@@ -264,8 +268,12 @@ def test_health_is_local_and_secret_free(backend, monkeypatch, required):
             next(p for p in listed if p["id"] == "shadowpacer_live")["last_discovery_mode"] is None
         )
         expected = {"status": "ok", "products_count": len(listed), "token_required": required}
-        assert json.loads(request(server, "/health")) == expected
-        assert request(server, "/api/health") == expected
+        for health in (json.loads(request(server, "/health")), request(server, "/api/health")):
+            assert expected.items() <= health.items()
+            assert health["state_dir_enabled"] is False
+            assert health["degraded_products"] == 0
+            assert health["products_by_origin"]["builtin_live"] == 1
+            assert server.session_token not in str(health)
         assert not backend.calls
 
 
@@ -385,6 +393,7 @@ def test_product_contract_and_feedback(backend, capsys):
         live = listed["shadowpacer_live"]
         assert live["registration_mode"] == live["mode"] == "LIVE_NATIVE_AGENTX"
         assert live["last_discovery_mode"] == "DEGRADED_UNKNOWN"
+        assert request(server, "/api/health")["degraded_products"] == 1
         assert not backend.calls
 
 
@@ -791,3 +800,100 @@ def test_multi_live_product_registry_and_env(backend, monkeypatch):
             shadowpacer_url=backend.url,
             live_products=[f"shadowpacer_live={backend.url}"],
         )
+
+
+def test_explorer_state_lifecycle(tmp_path, backend, monkeypatch):
+    root = tmp_path / "private"
+    registry = tmp_path / "registry.json"
+    registry.write_bytes(b"[]")
+    monkeypatch.setenv("AGENTX_EXPLORER_STATE_DIR", str(root))
+    pidfile = root / "explorer.pid"
+    log = root / "logs/explorer.jsonl"
+    with running(serve(port=0, registry_file=registry, shadowpacer_url=backend.url)) as server:
+        identity = json.loads(pidfile.read_bytes())
+        manifest = json.loads((root / "manifest.json").read_bytes())
+        assert identity.items() <= manifest.items()
+        assert identity["pid"] == os.getpid()
+        assert identity["port"] == server.server_port
+        assert identity["host"] == "127.0.0.1"
+        assert manifest["state_dir_schema_version"] == 1
+        assert manifest["registry_file"] == {"sha256": hashlib.sha256(b"[]").hexdigest()}
+        assert {"id": "shadowpacer_live", "origin": "builtin_live",
+                "mode": "LIVE_NATIVE_AGENTX"} in manifest["products"]
+        assert not list((root / "sessions").iterdir())
+        with pytest.raises(ValueError, match="already in use"):
+            serve(port=0)
+        health = json.loads(request(server, "/health"))
+        assert health["state_dir_enabled"] is True
+        assert health["pid"] == os.getpid()
+        assert health["started_at_utc"] == identity["started_at_utc"]
+        assert health["uptime_seconds"] >= 0
+        assert sum(health["products_by_origin"].values()) == len(manifest["products"])
+        assert not backend.calls
+        request(server, BASE + "run", {"scenario": "SP-01", "arguments": {"window": 2}})
+        record = json.loads(next((root / "sessions").iterdir()).read_bytes())
+        assert set(record) == {"at_utc", "session_digest", "product", "passed"}
+        assert record["passed"] is True
+        backend.contract["provenance"] = "DEGRADED_UNKNOWN"
+        request(server, BASE + "discover")
+        assert request(server, "/api/health")["degraded_products"] == 1
+        backend.contract["provenance"] = "LIVE"
+        request(server, BASE + "discover")
+        assert request(server, "/api/health")["degraded_products"] == 0
+    assert not pidfile.exists()
+    events = [json.loads(line)["event"] for line in log.read_bytes().splitlines()]
+    assert events == ["startup", "discovery_degraded", "shutdown"]
+    output = str(health) + "".join(p.read_text() for p in root.rglob("*") if p.is_file())
+    for private in (server.session_token, backend.credential, backend.url, tmp_path.name, *server.sessions):
+        assert private not in output
+
+
+def test_pid_recovery(tmp_path):
+    pid = tmp_path / "explorer.pid"
+    pid.write_text(json.dumps({"pid": os.getpid()}))
+    with pytest.raises(ValueError, match="still active"):
+        serve(port=0, state_dir=tmp_path)
+    with subprocess.Popen(
+        [sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    ) as process:
+        process.wait()
+    pid.write_text(json.dumps({"pid": process.pid}))
+    with serve(port=0, state_dir=tmp_path):
+        assert json.loads(pid.read_bytes())["pid"] == os.getpid()
+    assert not pid.exists()
+
+
+@pytest.mark.parametrize("child", ["ancestor", "logs", "sessions"])
+def test_state_rejects_link(tmp_path, child):
+    real = tmp_path / "outside"
+    real.mkdir()
+    link = tmp_path / child
+    if os.name == "nt":
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(real)], check=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    else:
+        link.symlink_to(real, target_is_directory=True)
+    with pytest.raises(ValueError, match="symbolic links"):
+        serve(port=0, state_dir=link / "state" if child == "ancestor" else tmp_path)
+    assert not list(real.iterdir())
+    assert not (tmp_path / "explorer.pid").exists()
+
+
+def test_state_bounds_and_discovery_failure(tmp_path, monkeypatch):
+    def broken():
+        raise RuntimeError("private diagnostic")
+
+    monkeypatch.setattr("playground.runtime_state.SESSION_LIMIT", 2)
+    monkeypatch.setattr("playground.runtime_state.LOG_LIMIT", 160)
+    with running(serve(port=0, registry={"broken": broken}, state_dir=tmp_path)) as server:
+        for i in range(3):
+            server.state.run(str(i), "broken", True)
+        assert len(list((tmp_path / "sessions").iterdir())) == 2
+        request(server, "/api/products/broken/discover", status=500)
+        assert request(server, "/api/health")["degraded_products"] == 1
+        log = tmp_path / "logs/explorer.jsonl"
+        assert json.loads(log.read_bytes())["event"] == "discovery_error"
+        assert "private diagnostic" not in log.read_text()
+        assert log.with_suffix(".jsonl.1").exists()

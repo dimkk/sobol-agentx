@@ -8,8 +8,10 @@ import json
 import os
 import re
 import secrets
+import signal
 import threading
-from collections import OrderedDict
+import time
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,7 +22,6 @@ from sobol_agentx.feedback import BINDINGS
 
 from ._http import strict_json
 from .contract_bridge import (
-    MAX_BUNDLE_BYTES,
     MAX_REGISTRY_BYTES,
     READ_ONLY_PROVENANCE,
     ContractBundleClient,
@@ -50,6 +51,7 @@ from .remote import (
     RemoteAgentXMcpClient,
 )
 from .runner import run
+from .runtime_state import ExplorerState, utc_now
 
 
 def results():
@@ -186,14 +188,14 @@ def register_live_product(registry, spec, *, origin=ORIGIN_BUILTIN_LIVE):
         product_id=spec.id,
         display_name=label,
     )
-    setattr(client, "origin", origin)
+    client.origin = origin
 
     def live():
         return client
 
     live.backend_mode = NATIVE
     live.display_name = label
-    setattr(live, "origin", origin)
+    live.origin = origin
     registry[spec.id] = live
     return spec.id
 
@@ -302,12 +304,12 @@ def register_contract_product(registry, spec, registry_dir):
     contract.backend_mode = client.provenance
     contract.display_name = client.display_name
     contract.status_note = spec.status_note
-    setattr(contract, "origin", ORIGIN_REGISTRY_CONTRACT_BUNDLE)
+    contract.origin = ORIGIN_REGISTRY_CONTRACT_BUNDLE
     registry[spec.id] = contract
     return spec.id
 
 
-def register_registry_file(registry, path):
+def register_registry_file(registry, path, *, metadata=None):
     """Load a JSON registry with live and read-only contract products fail-closed."""
     registry_path = Path(path)
     raw = read_file_bounded(registry_path, MAX_REGISTRY_BYTES, label="Registry file")
@@ -347,6 +349,8 @@ def register_registry_file(registry, path):
             added.append(register_contract_product(staged, spec, registry_dir))
         else:
             raise ContractBundleError("Registry entry type must be 'live' or 'contract'")
+    if metadata is not None:
+        metadata.update(sha256=hashlib.sha256(raw).hexdigest())
     for product_id in added:
         registry[product_id] = staged[product_id]
     return added
@@ -407,6 +411,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(
                 {
                     "status": "ok",
+                    "pid": os.getpid(),
+                    "started_at_utc": self.server.started_at_utc,
+                    "uptime_seconds": int(time.monotonic() - self.server.started),
+                    "state_dir_enabled": self.server.state is not None,
+                    "products_by_origin": self.server.origins,
+                    "degraded_products": len(self.server.degraded),
                     "products_count": len(registry),
                     "token_required": not self.server.local_session,
                 }
@@ -426,18 +436,29 @@ class Handler(BaseHTTPRequestHandler):
         native = getattr(registry[key], "backend_mode", None) == NATIVE
         if get:
             with self.server.discovery_locks[key]:
-                if native:
-                    self.server.discovery.pop(key, None)
-                if key not in self.server.discovery:
-                    app = registry[key]()
-                    agentx = discover(app)
-                    views = {
-                        "agentx": agentx,
-                        "baseline": discover(
-                            app, "baseline", native_spec=agentx if native else None
-                        ),
-                    }
+                if native or key not in self.server.discovery:
+                    try:
+                        app = registry[key]()
+                        agentx = discover(app)
+                        views = {
+                            "agentx": agentx,
+                            "baseline": discover(
+                                app, "baseline", native_spec=agentx if native else None
+                            ),
+                        }
+                    except Exception:
+                        self.server.discovery.pop(key, None)
+                        self.server.degraded.add(key)
+                        if self.server.state:
+                            self.server.state.event("discovery_error", key)
+                        raise
                     self.server.discovery[key] = views
+                    if agentx.get("mode") == "DEGRADED_UNKNOWN":
+                        self.server.degraded.add(key)
+                        if self.server.state:
+                            self.server.state.event("discovery_degraded", key)
+                    else:
+                        self.server.degraded.discard(key)
                 response = self.server.discovery[key]
             return self.send(response)
 
@@ -496,6 +517,9 @@ class Handler(BaseHTTPRequestHandler):
             or response.get("result", {}).get("code") == "BACKEND_UNAVAILABLE"
         ):
             raise BackendUnavailable
+        if action == "run" and self.server.state:
+            digest = hashlib.sha256(self.sid.encode()).hexdigest()
+            self.server.state.run(digest, key, response.get("passed"))
         self.send(response)
 
     def do_GET(self):
@@ -514,6 +538,14 @@ class Handler(BaseHTTPRequestHandler):
 class _SandboxHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    state = None
+
+    def server_close(self):
+        try:
+            super().server_close()
+        finally:
+            if self.state:
+                self.state.close()
 
 
 def serve(
@@ -524,12 +556,16 @@ def serve(
     live_products=None,
     api_token=None,
     registry_file=None,
+    state_dir=None,
 ):
     if host not in {"127.0.0.1", "localhost"}:
         raise ValueError("Loopback only")
     registry = factories() if registry is None else dict(registry)
+    if state_dir is None:
+        state_dir = os.environ.get("AGENTX_EXPLORER_STATE_DIR")
+    metadata = {} if registry_file is not None else None
     if registry_file is not None:
-        register_registry_file(registry, registry_file)
+        register_registry_file(registry, registry_file, metadata=metadata)
     if shadowpacer_url is not None:
         register_live_product(
             registry,
@@ -542,6 +578,12 @@ def serve(
         )
     for spec in live_products or ():
         register_live_product(registry, spec)
+    token = api_token if api_token is not None else os.environ.get("AGENTX_EXPLORER_TOKEN")
+    local_session = token is None
+    if local_session:
+        token = secrets.token_urlsafe(32)
+    if not isinstance(token, str) or not re.fullmatch(r"[!-~]{16,256}", token):
+        raise ValueError("Invalid Explorer session token")
     server = _SandboxHTTPServer((host, port), Handler)
     server.registry = registry
     server.html = (ROOT / "playground/static/index.html").read_bytes().replace(b"\r\n", b"\n")
@@ -558,12 +600,22 @@ def serve(
     server.discovery_locks = {key: threading.Lock() for key in server.registry}
     server.sessions = OrderedDict()
     server.lock = threading.Lock()
-    token = api_token if api_token is not None else os.environ.get("AGENTX_EXPLORER_TOKEN")
-    server.local_session = token is None
-    if server.local_session:
-        token = secrets.token_urlsafe(32)
-    if not isinstance(token, str) or not re.fullmatch(r"[!-~]{16,256}", token):
-        raise ValueError("Invalid Explorer session token")
+    server.local_session = local_session
+    server.started = time.monotonic()
+    server.started_at_utc = utc_now()
+    server.degraded = set()
+    rows = products(registry)
+    server.origins = Counter(row["origin"] for row in rows)
+    if state_dir is not None:
+        identity = {
+            "pid": os.getpid(), "host": host, "port": server.server_port,
+            "started_at_utc": server.started_at_utc,
+        }
+        try:
+            server.state = ExplorerState(state_dir, identity, metadata, rows)
+        except BaseException:
+            server.server_close()
+            raise
     server.session_token = token
     return server
 
@@ -586,6 +638,7 @@ if __name__ == "__main__":
         default=os.environ.get("AGENTX_EXPLORER_REGISTRY_FILE"),
         help="JSON registry of live and read-only contract products",
     )
+    parser.add_argument("--state-dir", help="Private Explorer state directory (AGENTX_EXPLORER_STATE_DIR)")
     args = parser.parse_args()
     specs = parse_live_products_env(os.environ.get("AGENTX_EXPLORER_LIVE_PRODUCTS", ""))
     specs.extend(parse_live_product_arg(item) for item in args.live_product)
@@ -595,5 +648,11 @@ if __name__ == "__main__":
         shadowpacer_url=args.shadowpacer_url,
         registry_file=args.registry_file,
         live_products=specs,
+        state_dir=args.state_dir,
     ) as server:
+        if server.state:
+            def stop_explorer(signum, frame):
+                raise SystemExit(0)
+
+            signal.signal(signal.SIGTERM, stop_explorer)
         server.serve_forever()

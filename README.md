@@ -96,6 +96,20 @@ python -m playground.server --host 127.0.0.1 --port 18445
 
 Open `http://127.0.0.1:18445`, select **Demo Editorial Assistant**, run **Update and publish a catalog article**, and inspect the execution trace and the reader `403` counterexample.
 
+Explorer keeps state in memory by default. To supervise a local instance, pass
+`--state-dir <private-directory>` or set `AGENTX_EXPLORER_STATE_DIR`. Use a dedicated
+directory writable only by the operator, without symlinks or junctions. A process
+lock protects the directory. Clean shutdown removes `explorer.pid`, and the next
+start can recover a dead PID. The startup snapshot in `manifest.json` records
+registration modes and the registry SHA-256 digest. The directory also retains
+two generations of 256 KiB lifecycle logs and up to 64 run summaries in `sessions/`.
+Session cookies, request bodies and results are excluded.
+
+`GET /health` and `GET /api/health` report process uptime, PID, state status,
+product counts by origin and a degraded product count without probing backends.
+A failed or degraded discovery counts until a successful refresh. Undiscovered
+products have no verified live status.
+
 For a core-only local install use `python -m pip install .` (the registry equivalent `pip install sobol-agentx` assumes publication; current package version is `0.1.0`).
 
 <details>
