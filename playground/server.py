@@ -50,6 +50,7 @@ from .remote import (
     UNAVAILABLE,
     BackendUnavailable,
     RemoteAgentXMcpClient,
+    read_token_file,
 )
 from .runner import run
 from .runtime_state import ExplorerState, utc_now
@@ -474,7 +475,12 @@ class Handler(BaseHTTPRequestHandler):
             if self.server.local_session and not supplied:
                 cookie = SimpleCookie(self.headers.get("Cookie", "")).get(f"agentx_auth_{port}")
                 supplied = cookie.value if cookie else ""
-            if not supplied.isascii() or not hmac.compare_digest(supplied, self.server.session_token):
+            expected = self.server.current_token()
+            if (
+                not supplied.isascii()
+                or not expected
+                or not hmac.compare_digest(supplied, expected)
+            ):
                 return self.send({"error": "Valid session token required"}, 401)
             length = int(self.headers.get("Content-Length", 0))
             if not 0 < length <= 65536 or self.headers.get_content_type() != "application/json":
@@ -592,6 +598,7 @@ class _SandboxHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
     state = None
+    current_token = None
 
     def update_registry(self, key=None):
         # Serialize writers while readers keep using the last validated snapshot.
@@ -665,6 +672,7 @@ def serve(
     api_token=None,
     registry_file=None,
     state_dir=None,
+    token_file=None,
 ):
     if host not in {"127.0.0.1", "localhost"}:
         raise ValueError("Loopback only")
@@ -688,12 +696,59 @@ def serve(
     for spec in live_products or ():
         register_live_product(registry, spec)
     _check_feedback_paths(registry, state_dir)
-    token = api_token if api_token is not None else os.environ.get("AGENTX_EXPLORER_TOKEN")
+    token_pattern = re.compile(r"[!-~]{16,256}")
+    explicit_file = None
+    if token_file is not None:
+        if not isinstance(token_file, (str, os.PathLike)) or not os.fspath(token_file).strip():
+            raise ValueError("Invalid Explorer session token")
+        explicit_file = os.fspath(token_file)
+    env_file = os.environ.get("AGENTX_EXPLORER_TOKEN_FILE", "")
+    if api_token is not None:
+        token = api_token
+        token_mode = "static"
+    elif explicit_file is not None:
+        try:
+            token = read_token_file(explicit_file)
+        except BackendUnavailable:
+            raise ValueError("Invalid Explorer session token") from None
+        token_mode = "explicit_file"
+    elif env_file:
+        try:
+            token = read_token_file(env_file)
+        except BackendUnavailable:
+            raise ValueError("Invalid Explorer session token") from None
+        token_mode = "env_file"
+    else:
+        token = os.environ.get("AGENTX_EXPLORER_TOKEN")
+        token_mode = "env" if token is not None else "local"
     local_session = token is None
     if local_session:
         token = secrets.token_urlsafe(32)
-    if not isinstance(token, str) or not re.fullmatch(r"[!-~]{16,256}", token):
+        token_mode = "local"
+    if not isinstance(token, str) or not token_pattern.fullmatch(token):
         raise ValueError("Invalid Explorer session token")
+
+    def current_token():
+        """Resolve the live operator token so rotation needs no restart."""
+        if token_mode in {"static", "local"}:
+            return token
+        if token_mode == "explicit_file":
+            path = explicit_file
+        else:
+            path = os.environ.get("AGENTX_EXPLORER_TOKEN_FILE", "")
+        if path:
+            try:
+                candidate = read_token_file(path)
+            except BackendUnavailable:
+                return ""
+            return candidate if token_pattern.fullmatch(candidate) else ""
+        if token_mode in {"explicit_file", "env_file"}:
+            return ""
+        candidate = os.environ.get("AGENTX_EXPLORER_TOKEN", "")
+        if not isinstance(candidate, str) or not token_pattern.fullmatch(candidate):
+            return ""
+        return candidate
+
     server = _SandboxHTTPServer((host, port), Handler)
     server.registry = registry
     server.html = (ROOT / "playground/static/index.html").read_bytes().replace(b"\r\n", b"\n")
@@ -731,6 +786,7 @@ def serve(
             server.server_close()
             raise
     server.session_token = token
+    server.current_token = current_token
     return server
 
 
