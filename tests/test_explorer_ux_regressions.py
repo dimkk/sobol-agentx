@@ -73,7 +73,7 @@ def test_explorer_cookie_session_mode_hides_token_input_and_keeps_cookie_auth(
 
         session_response, session_raw = _get(server.server_port, "/api/session")
         assert session_response.status == 200
-        assert json.loads(session_raw) == {"token_required": False}
+        assert json.loads(session_raw) == {"token_required": False, "authenticated": True}
         assert server.session_token not in session_raw.decode("utf-8")
 
         # The token input is hidden until the server reports it is required.
@@ -117,7 +117,7 @@ def test_explorer_configured_token_mode_reports_required_token(
 
         session_response, session_raw = _get(server.server_port, "/api/session")
         assert session_response.status == 200
-        assert json.loads(session_raw) == {"token_required": True}
+        assert json.loads(session_raw) == {"token_required": True, "authenticated": False}
         assert token not in session_raw.decode("utf-8")
 
         response, _ = _post(server.server_port, "/api/products/quickstart_release_gate/reset", {})
@@ -281,7 +281,10 @@ def test_explorer_hidden_attribute_overrides_label_grid_display() -> None:
         assert html.index(hidden_rule) > html.index(label_rule)
         # Cookie mode keeps the token label hidden; explicit-token mode reveals it.
         assert 'id="apiTokenLabel" hidden' in html
-        assert '$("apiTokenLabel").hidden = false;' in html
+        assert 'showOperatorSession(session.authenticated)' in html
+        assert '"/api/session/login"' in html and '"/api/session/logout"' in html
+        assert '$("apiToken").value = "";' in html
+        assert "X-AgentX-Token" not in html
         assert '$("sessionNote").hidden = false;' in html
         # Hidden feedback-scenario label is toggled by the same hidden attribute.
         assert 'id="feedbackScenarioLabel" hidden' in html

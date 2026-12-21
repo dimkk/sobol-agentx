@@ -14,7 +14,7 @@ import time
 from collections import Counter, OrderedDict
 from contextlib import ExitStack
 from dataclasses import dataclass
-from http.cookies import SimpleCookie
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -412,7 +412,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         super().end_headers()
 
-    def send(self, value, status=200):
+    def send(self, value, status=200, *, operator_cookie=None):
         html = isinstance(value, bytes)
         body = value if html else json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
         self.send_response(status)
@@ -422,6 +422,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Connection", "close")
         self.send_header("Cache-Control", "no-store")
+        if operator_cookie is not None:
+            expiry = "" if operator_cookie else "; Max-Age=0"
+            self.send_header(
+                "Set-Cookie",
+                f"agentx_op_{self.server.server_port}={operator_cookie}; "
+                f"HttpOnly; SameSite=Strict; Path=/api/{expiry}",
+            )
         if getattr(self, "local_session", False):
             self.send_header(
                 "Set-Cookie",
@@ -433,16 +440,92 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def header_token(self):
+        token = self.headers.get("X-AgentX-Token", "")
+        auth = self.headers.get("Authorization", "")
+        if not token and auth.startswith("Bearer "):
+            return auth[7:].strip()
+        return token
+
+    def cookie_value(self, name):
+        try:
+            cookie = SimpleCookie(self.headers.get("Cookie", "")).get(name)
+        except CookieError:
+            return ""
+        return cookie.value if cookie else ""
+
+    def operator_sid(self):
+        return self.cookie_value(f"agentx_op_{self.server.server_port}")
+
+    def operator_session(self, action):
+        required = not self.server.local_session
+        if action == "logout":
+            sid = self.operator_sid()
+            with self.server.operator_lock:
+                self.server.operator_sessions.pop(sid, None)
+            return self.send(
+                {"authenticated": False, "token_required": required}, operator_cookie=""
+            )
+
+        lengths = self.headers.get_all("Content-Length", ["0"])
+        if len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0]):
+            return self.send({"error": "Invalid Content-Length"}, 400)
+        length = int(lengths[0])
+        if length > 65536:
+            return self.send({"error": "Login body exceeds 64 KiB"}, 413)
+        supplied = self.header_token()
+        if length and not supplied and self.headers.get_content_type() == "application/json":
+            data = strict_json(self.rfile.read(length))
+            if isinstance(data, dict):
+                supplied = data.get("token")
+        expected = self.server.current_token()
+        if not self.valid_token(supplied, expected):
+            return self.send({"error": "Valid session token required"}, 401)
+        previous = self.operator_sid()
+        with self.server.operator_lock:
+            sessions = self.server.operator_sessions
+            sessions.pop(previous, None)
+            sid = secrets.token_urlsafe(32)
+            sessions[sid] = hashlib.sha256(expected.encode()).digest()
+            if len(sessions) > 64:
+                sessions.popitem(last=False)
+        return self.send({"authenticated": True, "token_required": required}, operator_cookie=sid)
+
+    @staticmethod
+    def valid_token(supplied, expected):
+        return (
+            bool(expected)
+            and isinstance(supplied, str)
+            and supplied.isascii()
+            and hmac.compare_digest(supplied, expected)
+        )
+
+    def authenticated_cookie(self):
+        sid = self.operator_sid()
+        if not sid:
+            return False
+        expected = self.server.current_token()
+        with self.server.operator_lock:
+            digest = self.server.operator_sessions.get(sid)
+            if digest is None:
+                return False
+            if expected and hmac.compare_digest(digest, hashlib.sha256(expected.encode()).digest()):
+                return True
+            del self.server.operator_sessions[sid]
+            return False
+
     def dispatch(self):
         host = self.headers.get("Host", "")
         port = self.server.server_port
-        if (
-            host not in (f"127.0.0.1:{port}", f"localhost:{port}")
-            or self.headers.get("Origin", "http://" + host) != "http://" + host
-        ):
-            return self.send({"error": "Local origin required"}, 403)
         path = urlsplit(self.path).path
         get = self.command == "GET"
+        session_post = not get and path in ("/api/session/login", "/api/session/logout")
+        origins = self.headers.get_all("Origin", [])
+        if (
+            host not in (f"127.0.0.1:{port}", f"localhost:{port}")
+            or ((origins or session_post) and origins != ["http://" + host])
+        ):
+            return self.send({"error": "Local origin required"}, 403)
         if get and path == "/":
             if self.server.local_session:
                 self.local_session = True
@@ -467,7 +550,12 @@ class Handler(BaseHTTPRequestHandler):
                 rows = products(self.server.registry, self.server.discovery)
             return self.send(rows)
         if get and path == "/api/session":
-            return self.send({"token_required": not self.server.local_session})
+            return self.send({
+                "token_required": not self.server.local_session,
+                "authenticated": self.server.local_session or self.authenticated_cookie(),
+            })
+        if session_post:
+            return self.operator_session(path.rsplit("/", 1)[1])
         if get and path == "/api/s0/results":
             return self.send(results())
         reload_file = path == "/api/products/reload-registry"
@@ -488,20 +576,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send({"error": "Invalid method"}, 405)
         data = None
         if not get:
-            supplied = self.headers.get("X-AgentX-Token", "")
-            if not supplied:
-                auth_header = self.headers.get("Authorization", "")
-                if auth_header.startswith("Bearer "):
-                    supplied = auth_header[7:].strip()
+            supplied = self.header_token()
             if self.server.local_session and not supplied:
-                cookie = SimpleCookie(self.headers.get("Cookie", "")).get(f"agentx_auth_{port}")
-                supplied = cookie.value if cookie else ""
-            expected = self.server.current_token()
-            if (
-                not supplied.isascii()
-                or not expected
-                or not hmac.compare_digest(supplied, expected)
-            ):
+                supplied = self.cookie_value(f"agentx_auth_{port}")
+            if supplied or self.server.local_session:
+                authorized = self.valid_token(supplied, self.server.current_token())
+            else:
+                if not origins and self.operator_sid():
+                    return self.send({"error": "Local origin required"}, 403)
+                authorized = self.authenticated_cookie()
+            if not authorized:
                 return self.send({"error": "Valid session token required"}, 401)
             length = int(self.headers.get("Content-Length", 0))
             if not 0 < length <= 65536 or self.headers.get_content_type() != "application/json":
@@ -564,10 +648,8 @@ class Handler(BaseHTTPRequestHandler):
             return {"reset": True, "mode": "LIVE_READ_ONLY_CACHE_CLEAR"}
         with self.server.lock:
             sessions = self.server.sessions
-            cookie = SimpleCookie(self.headers.get("Cookie", "")).get("agentx")
-            self.sid = (
-                cookie.value if cookie and cookie.value in sessions else secrets.token_urlsafe(24)
-            )
+            sid = self.cookie_value("agentx")
+            self.sid = sid if sid and sid in sessions else secrets.token_urlsafe(24)
             lock, store = sessions.setdefault(self.sid, (threading.Lock(), {}))
             sessions.move_to_end(self.sid)
             if len(sessions) > 64:
@@ -797,6 +879,8 @@ def serve(
     server.protected = {k: v for k, v in registry.items() if k not in file_ids}
     server.product_locks = {key: threading.Lock() for key in server.registry}
     server.sessions = OrderedDict()
+    server.operator_sessions = OrderedDict()
+    server.operator_lock = threading.Lock()
     server.lock = threading.Lock()
     server.local_session = local_session
     server.started = time.monotonic()
