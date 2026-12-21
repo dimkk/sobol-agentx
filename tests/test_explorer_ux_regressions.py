@@ -147,12 +147,8 @@ def test_explorer_ux_markup_contracts() -> None:
     html = (ROOT / "playground/static/index.html").read_text(encoding="utf-8")
     assert "innerHTML" not in html and "eval(" not in html
 
-    # Tool count follows rendered capability rows instead of baseline tool length.
-    assert "let renderedTools = 0;" in html
-    assert '$("toolCount").textContent =' in html
-    tool_count_block = html.split('$("toolCount").textContent =')[1].split(";", 1)[0]
-    assert "renderedTools" in tool_count_block
-    assert "baseline?.tools" not in tool_count_block
+    assert '$("toolCount").textContent = toolCountLabel(spec);' in html
+    assert "renderedTools" not in html
 
     # Expected-denial counterexamples get a distinct badge and hide success criteria.
     assert "Expected denial verified" in html

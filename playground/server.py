@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from sobol_agentx.feedback import BINDINGS
 
@@ -39,10 +39,14 @@ from .discovery import (
     ORIGIN_REGISTRY_LIVE,
     ROOT,
     SANDBOX,
+    SCENARIO_ID,
     TOOL_REPORT_FEEDBACK,
     Probe,
+    brief_index,
+    compact_json,
     discover,
     factories,
+    scenario_detail,
 )
 from .remote import (
     DEFAULT_TOKEN_ENV,
@@ -416,9 +420,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         super().end_headers()
 
-    def send(self, value, status=200, *, operator_cookie=None):
+    def send(self, value, status=200, *, operator_cookie=None, compact=False):
         html = isinstance(value, bytes)
-        body = value if html else json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
+        if html:
+            body = value
+        elif compact:
+            body = compact_json(value)
+        else:
+            body = json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
         self.send_response(status)
         self.send_header(
             "Content-Type", ("text/html" if html else "application/json") + "; charset=utf-8"
@@ -521,7 +530,8 @@ class Handler(BaseHTTPRequestHandler):
     def dispatch(self):
         host = self.headers.get("Host", "")
         port = self.server.server_port
-        path = urlsplit(self.path).path
+        url = urlsplit(self.path)
+        path = url.path
         get = self.command == "GET"
         session_post = not get and path in ("/api/session/login", "/api/session/logout")
         origins = self.headers.get_all("Origin", [])
@@ -580,6 +590,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send({"error": "Unknown product"}, 404)
             if action not in (("discover",) if get else ("run", "reset", "feedback", "offboard")):
                 return self.send({"error": "Invalid method"}, 405)
+        projection = None
+        if action == "discover" and url.query:
+            params = parse_qs(
+                url.query, keep_blank_values=True, strict_parsing=True, max_num_fields=2,
+                errors="strict",
+            )
+            if params == {"mode": ["brief"]}:
+                projection = "brief"
+            elif params.get("mode") == ["scenario"] and "scenario_id" in params:
+                sid = params["scenario_id"][0]
+                if not SCENARIO_ID.fullmatch(sid):
+                    raise ValueError
+                projection = "scenario"
+            else:
+                raise ValueError
         data = None
         if not get:
             supplied = self.header_token()
@@ -613,6 +638,13 @@ class Handler(BaseHTTPRequestHandler):
                 response = self.product_request(key, factory, action, data)
         if not current:
             return self.send({"error": "Registration changed"}, 404)
+        if projection == "brief":
+            return self.send(brief_index(key, response["agentx"]), compact=True)
+        if projection == "scenario":
+            detail = scenario_detail(key, response["agentx"], sid)
+            if detail is None:
+                return self.send({"error": "Unknown scenario"}, 404)
+            return self.send(detail, compact=True)
         self.send(response)
 
     def product_request(self, key, factory, action, data):

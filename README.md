@@ -96,6 +96,18 @@ python -m playground.server --host 127.0.0.1 --port 18445
 
 Open `http://127.0.0.1:18445`, select **Demo Editorial Assistant**, run **Update and publish a catalog article**, and inspect the execution trace and the reader `403` counterexample.
 
+For progressive discovery, start with `GET /api/products/<id>/discover?mode=brief`.
+The UTF-8 response fits in 2,048 bytes. It lists scenario IDs and short titles,
+capability IDs, total tool count, and verification and feedback flags. The response
+`mode` identifies the product's runtime mode. If `truncated` is true, the index
+omits entries and the counts still cover the full catalog.
+
+Request `?mode=scenario&scenario_id=<id>` on the same endpoint for one scenario
+and its capability and tool descriptors. Unknown scenarios return 404. Invalid
+queries return 400. Omit the query to retrieve both full AgentX and baseline
+views. Projections limit the response size sent to the caller. Native discovery
+still reads the upstream contract and scenario list.
+
 Explorer keeps state in memory by default. To supervise a local instance, pass
 `--state-dir <private-directory>` or set `AGENTX_EXPLORER_STATE_DIR`. Use a dedicated
 directory writable only by the operator, without symlinks or junctions. A process

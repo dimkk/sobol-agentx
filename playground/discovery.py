@@ -17,6 +17,7 @@ from sobol_agentx import (
 )
 from sobol_agentx.feedback import BINDINGS
 from sobol_agentx.mcp.protocol import TOOL_DISCOVER, TOOL_REPORT_FEEDBACK, TOOL_SCENARIO_DETAIL
+from sobol_agentx.redact import redact_text
 
 from .remote import (
     DISPLAY_MAP_FIELDS,
@@ -73,10 +74,12 @@ def factories(root=ROOT / "examples"):
     return products
 
 
+def compact_json(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+
+
 def size(value):
-    return len(
-        json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
-    )
+    return len(compact_json(value))
 
 
 class Probe:
@@ -312,4 +315,93 @@ def discover(target, view="agentx", *, native_spec=None):
         "lifecycle": phases,
         "graphql": graphql,
         "feedback": feedback,
+    }
+
+
+BRIEF_LIMIT = 2048
+SCENARIO_ID = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,47}")
+
+
+def _public_label(value):
+    if not isinstance(value, str) or "/" in value or "\\" in value:
+        return ""
+    return " ".join(redact_text(value).split())
+
+
+def brief_index(key, spec):
+    """Keep identifiers intact. Shorten labels before dropping any index entries."""
+    stories = spec["scenarios"]
+    caps = spec["capabilities"]
+    summary = _public_label(spec.get("summary")) or _public_label(
+        (spec.get("value") or {}).get("outcome")
+    )
+    result = {
+        "product_id": _public_label(key),
+        "mode": spec["mode"],
+        "origin": spec["origin"],
+        "summary": summary[:160],
+        "scenario_count": len(stories),
+        "capability_count": len(caps),
+        "tool_count": len(spec["tools"]),
+        "has_verification": bool(spec.get("verification")),
+        "feedback_enabled": (spec.get("feedback") or {}).get("enabled") is True,
+        "scenarios": [],
+        "capability_ids": [],
+        "truncated": False,
+    }
+    for width in (72, 32, 12):
+        result["scenarios"] = []
+        result["capability_ids"] = []
+        used = size(result)
+        # Interleave the two lists so oversized catalogs still expose both.
+        for i in range(max(len(stories), len(caps))):
+            if i < len(stories):
+                story = stories[i]
+                sid = story["id"]
+                if SCENARIO_ID.fullmatch(sid) and _public_label(sid) == sid:
+                    title = _public_label(story.get("title") or story.get("question")) or sid
+                    row = {"id": sid, "title": title[:width]}
+                    used += size(row) + bool(result["scenarios"])
+                    if used <= BRIEF_LIMIT:
+                        result["scenarios"].append(row)
+            if i < len(caps):
+                name = caps[i]["name"]
+                if name and _public_label(name) == name:
+                    used += size(name) + bool(result["capability_ids"])
+                    if used <= BRIEF_LIMIT:
+                        result["capability_ids"].append(name)
+            if used > BRIEF_LIMIT:
+                break
+        if used <= BRIEF_LIMIT:
+            break
+    result["truncated"] = (
+        len(result["scenarios"]) != len(stories) or len(result["capability_ids"]) != len(caps)
+    )
+    return result
+
+
+def scenario_detail(key, spec, sid):
+    story = next((s for s in spec["scenarios"] if s["id"] == sid), None)
+    if story is None:
+        return None
+    names = set()
+    for source in (story, story.get("technical_details") or {}):
+        for field in ("capability_refs", "callable_tools"):
+            names.update(source.get(field) or [])
+        for example in source.get("examples") or []:
+            inputs = example.get("input")
+            names.add(example.get("tool_name"))
+            if isinstance(inputs, dict):
+                names.add(inputs.get("tool"))
+    for base, phases in spec["lifecycle"].items():
+        if base in names or names.intersection(phases.values()):
+            names.add(base)
+            names.update(phases.values())
+    return {
+        "product_id": key,
+        "mode": spec["mode"],
+        "origin": spec["origin"],
+        "scenario": story,
+        "capabilities": [c for c in spec["capabilities"] if c["name"] in names],
+        "tools": [t for t in spec["tools"] if t["name"] in names],
     }
