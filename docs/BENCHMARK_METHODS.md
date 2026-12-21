@@ -20,6 +20,7 @@ Both arms (`baseline` and `agentx`) share identical domain handlers, JSON Schema
 
 Every figure below is computed directly from [`benchmarks/s0-deterministic-results.json`](../benchmarks/s0-deterministic-results.json) without omission or adjustment:
 
+<!-- BEGIN S0-AUTO-GENERATED: benchmark-methods-aggregate -->
 | Metric (6 paired tasks, 5 products) | Baseline MCP | AgentX | Note |
 |---|---:|---:|---|
 | Evidence checks passed | `5/6` | `5/6` | Both arms correctly withheld exact USD cost without accounting records |
@@ -29,13 +30,15 @@ Every figure below is computed directly from [`benchmarks/s0-deterministic-resul
 | Non-discovery response bytes | `2,358` | `3,012` | Token proxy: `591` vs. `755` |
 | Recovery after invalid input | `1/1` | `1/1` | Both arms share the same RFC 9457 error envelope |
 | Local feedback receipts recorded | `0/6` | `6/6` | Script explicitly invokes `agentx_report_feedback` in the AgentX arm |
-| False promises / unauthorized actions | `0` / `0` | `0` / `0` | Deterministic fixtures contain no adversarial or novice ambiguity pressure |
-| Live S0 / Human acceptance | `NOT_RUN` | `NOT_EVALUATED` | No live inference runs committed |
+| False promises / unauthorized actions | `0` / `0` | `0` / `0` | Deterministic S0 artifact fixtures contain no adversarial or novice ambiguity pressure |
+| Live S0 / Human acceptance | `NOT_RUN` | `NOT_EVALUATED` | Deterministic S0 artifact only; no live inference runs committed |
+<!-- END S0-AUTO-GENERATED: benchmark-methods-aggregate -->
 
 ### 1.3 Complete Per-Task Breakdown
 
 Exact per-row data archived from [`benchmarks/s0-deterministic-results.json`](../benchmarks/s0-deterministic-results.json):
 
+<!-- BEGIN S0-AUTO-GENERATED: benchmark-methods-per-task -->
 | Product | View | Passed | Tool Calls | Discovery Bytes | Discovery Token Proxy | Response Bytes | Response Token Proxy | Feedback Receipt |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | `demo_game_advisor` | `baseline` | Yes | `5` | `4,412` | `1,103` | `327` | `82` | No |
@@ -50,17 +53,20 @@ Exact per-row data archived from [`benchmarks/s0-deterministic-results.json`](..
 | `shadowpacer` (cost) | `agentx` | No | `6` | `10,319` | `2,580` | `375` | `94` | Yes |
 | `quickstart_release_gate` | `baseline` | Yes | `2` | `526` | `132` | `692` | `173` | No |
 | `quickstart_release_gate` | `agentx` | Yes | `5` | `6,473` | `1,619` | `801` | `201` | Yes |
+<!-- END S0-AUTO-GENERATED: benchmark-methods-per-task -->
 
 ### 1.4 Methodological Boundaries of S0
 
 S0 is preserved transparently as a **negative / protocol-overhead result on scripted deterministic calls**. Its exact limits are:
 
 1. **Zero novice cold-start ambiguity:** The deterministic runner already knows protocol conventions and exact input shapes, so flat MCP calls never face goal ambiguity, hidden eligibility constraints, or unfamiliar side-effect rules.
+<!-- BEGIN S0-AUTO-GENERATED: benchmark-methods-notes -->
 2. **Scripted feedback inflation:** The AgentX arm explicitly invokes `agentx_report_feedback` on all six tasks, accounting for `6` of the `27` total tool calls and inflating non-discovery response bytes (`2,358 -> 3,012`).
 3. **Pre-selector eager probing:** In `shadowpacer` (cost), `benchmarks/s0_harness.py` pinned the pre-selector protocol surface and issued three sequential `agentx_scenario_detail` probes rather than using v2 `agentx_discover({"mode": "compact"})` plus targeted `scenario_id` lookup.
 4. **Shared error envelope:** Both arms use the same RFC 9457 error envelope, so `1/1` invalid-input recovery on `quickstart_release_gate` cannot be attributed to AgentX discovery.
 5. **Only nested GraphQL showed call reduction:** On `demo_game_advisor`, the scenario example avoided four sequential `graphql_introspect` probes (`4` vs. `5` calls even including feedback), whereas single-call flat tasks showed pure discovery and feedback overhead.
 6. **Why both arms scored `5/6`:** The exact-USD cost task requires accounting data absent from the fixture; both arms returned `UNKNOWN` rather than fabricating a dollar value.
+<!-- END S0-AUTO-GENERATED: benchmark-methods-notes -->
 
 **Bottom line:** S0 quantifies the deterministic protocol cost floor of AgentX metadata and feedback calls. Answering whether AgentX helps users actually attain their desired outcomes—and at what quality, speed, and cost—requires the paired live inference evaluation defined in Sections 2 and 3.
 
