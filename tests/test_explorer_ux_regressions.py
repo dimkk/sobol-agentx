@@ -172,7 +172,12 @@ def test_explorer_ux_markup_contracts() -> None:
     # Summary rows keep top-level counts and preview array entries.
     assert 'k === "counts"' in html
     assert "v.slice(0, 3).map(previewItem)" in html
-    assert "facts.slice(0, 7)" in html
+    assert "const [headline, ...details] = facts.slice(0, 7)" in html
+    assert 'items.push(node("h3", headline))' in html
+    assert 'factList.append(node("li", fact))' in html
+    verification = html[html.index('<section id="verification"') : html.index('<section id="feedback"')]
+    assert 'id="verificationFeedback"' in verification
+    assert '$("verificationFeedback").hidden = false' in html
     assert "function previewItem(item)" in html
 
     # Feedback shows the scenario id attached to native reports and value is not repeated.
@@ -306,3 +311,28 @@ def test_explorer_deduplicates_identical_checks_and_preserves_distinct_failures(
         html = path.read_text(encoding="utf-8")
         assert "function uniqueChecks(checks)" in html
         assert "for (const check of uniqueChecks(r.checks))" in html
+
+
+def test_verification_feedback_uses_current_scenario() -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is needed to exercise the Explorer helpers")
+    html = (ROOT / "playground/static/index.html").read_text(encoding="utf-8")
+    handler = html[html.index("function updateFeedbackScenario()") : html.index("function showReceipt(")]
+    script = """
+    const assert = require("node:assert/strict");
+    const elements = {}, $ = id => elements[id] ??= {};
+    const native = () => true, matchMedia = () => ({matches: false});
+    let story = {id: "first"}, focused = false, behavior;
+    $("message").focus = () => focused = true;
+    $("feedback").scrollIntoView = options => behavior = options.behavior;
+    """ + handler + """
+    updateFeedbackScenario();
+    story = {id: "second"};
+    $("verificationFeedback").onclick();
+    assert.equal($("feedbackScenario").value, "second");
+    assert.equal($("feedbackScenarioLabel").hidden, false);
+    assert.equal(focused, true);
+    assert.equal(behavior, "smooth");
+    """
+    subprocess.run([node, "-e", script], check=True)
