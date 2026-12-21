@@ -1189,11 +1189,16 @@
     }
 
     function summaryIsOutcomePrefix(summary, outcomeText) {
-      const text = String(summary || "").trim();
-      const outcome = String(outcomeText || "").trim();
+      const normalize = (value) => String(value || "").replace(/\s+/g, " ").trim();
+      const text = normalize(summary);
+      const outcome = normalize(outcomeText);
       if (!text || !outcome) return false;
+      if (text === outcome) return true;
       const stem = text.replace(/(?:\.\.\.|\u2026)\s*$/, "").trim();
-      return Boolean(stem) && outcome.startsWith(stem);
+      if (!stem || !outcome.startsWith(stem)) return false;
+      if (stem.length === outcome.length) return true;
+      const next = outcome.charAt(stem.length);
+      return !/[A-Za-z0-9]/.test(next);
     }
 
     function draw() {

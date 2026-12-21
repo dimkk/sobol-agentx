@@ -383,6 +383,58 @@ def test_explorer_summary_prefix_helper_dedupes():
     }
 
 
+def test_explorer_summary_prefix_helper_preserves_distinct_and_partial_word_prefixes():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is needed to exercise the Explorer helpers")
+    for path in (ROOT / "playground/static/index.html", ROOT / "docs/site/index.html"):
+        html = path.read_text(encoding="utf-8")
+        helper = html[
+            html.index("function summaryIsOutcomePrefix(") : html.index("function draw()")
+        ]
+        script = (
+            helper
+            + """
+    console.log(JSON.stringify({
+      distinctNumeric: summaryIsOutcomePrefix("Pay $10", "Pay $100 per month"),
+      truncatedPartialNumeric: summaryIsOutcomePrefix("Pay $10...", "Pay $100 per month"),
+      partialWordTruncated: summaryIsOutcomePrefix("Run...", "Running tests"),
+      partialWordPlain: summaryIsOutcomePrefix("Run", "Running fast"),
+      trueWordBoundaryTruncated: summaryIsOutcomePrefix(
+        "Faithful translation...",
+        "Faithful translation of owner intent",
+      ),
+      trueWordBoundaryEllipsis: summaryIsOutcomePrefix(
+        "Faithful translation\\u2026",
+        "Faithful translation of owner intent",
+      ),
+      normalizedWhitespace: summaryIsOutcomePrefix(
+        "  Faithful   translation... ",
+        "Faithful   translation\\nof owner intent",
+      ),
+      distinctNoNumeric: summaryIsOutcomePrefix("Pay", "Payment due"),
+    }));
+    """
+        )
+        output = subprocess.run(
+            [node, "-e", script],
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            check=True,
+            capture_output=True,
+            encoding="utf-8",
+        )
+        assert json.loads(output.stdout) == {
+            "distinctNumeric": False,
+            "truncatedPartialNumeric": False,
+            "partialWordTruncated": False,
+            "partialWordPlain": False,
+            "trueWordBoundaryTruncated": True,
+            "trueWordBoundaryEllipsis": True,
+            "normalizedWhitespace": True,
+            "distinctNoNumeric": False,
+        }
+
+
 def test_explorer_static_html_parity_and_csp_hash_match():
     html = (ROOT / "playground/static/index.html").read_bytes()
     exported = (ROOT / "docs/site/index.html").read_bytes()
