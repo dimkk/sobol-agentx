@@ -1,0 +1,170 @@
+"""Dev-time compiler for read-only AgentX contract bundles.
+
+This tool is NOT imported at runtime. It is the only place that parses YAML
+contract sources and converts them into validated JSON snapshots that the
+stdlib-only Explorer bridge can load without pyyaml.
+
+Honesty rules:
+- File-backed bundles can never claim ``LIVE`` provenance.
+- ``verification`` (including ``NOT_RUN``) is copied verbatim and never upgraded.
+- Source hashes are recorded for traceability.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+for _entry in (str(REPO_ROOT), str(REPO_ROOT / "src")):
+    if _entry not in sys.path:
+        sys.path.insert(0, _entry)
+
+from playground.contract_bridge import (  # noqa: E402
+    BUNDLE_KIND,
+    BUNDLE_VERSION,
+    READ_ONLY_PROVENANCE,
+    validate_bundle,
+)
+
+from sobol_agentx.schema import validate_document  # noqa: E402
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _canonical_sha256(document: Any) -> str:
+    encoded = json.dumps(
+        document, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    return _sha256_bytes(encoded)
+
+
+def _errors(document: Any, schema: str) -> str:
+    envelope = validate_document(document, schema)
+    return "; ".join(
+        f"{item.field_path or '/'}: {item.message}" for item in envelope.errors
+    )
+
+
+def compile_bundle(
+    contract_path: str | Path,
+    *,
+    capability_index_path: str | Path | None = None,
+    provenance: str | None = None,
+) -> dict[str, Any]:
+    source_path = Path(contract_path)
+    if source_path.is_symlink():
+        raise ValueError("Contract source must not be a symbolic link")
+    raw_contract = source_path.read_bytes()
+    try:
+        source_contract = yaml.safe_load(raw_contract.decode("utf-8"))
+    except (UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise ValueError(f"Contract source must be valid UTF-8 YAML: {exc}") from None
+    if not isinstance(source_contract, dict):
+        raise ValueError("Contract source must be a YAML mapping")
+    original_provenance = source_contract.get("provenance")
+    if provenance is None:
+        resolved_provenance = (
+            original_provenance
+            if original_provenance in READ_ONLY_PROVENANCE
+            else "CONTRACT_SNAPSHOT"
+        )
+    else:
+        resolved_provenance = provenance
+    if resolved_provenance == "LIVE":
+        raise ValueError("File-backed contract bundles cannot claim provenance LIVE")
+    if resolved_provenance not in READ_ONLY_PROVENANCE:
+        raise ValueError(
+            "Provenance must be one of " + ", ".join(sorted(READ_ONLY_PROVENANCE))
+        )
+
+    compiled_contract = json.loads(json.dumps(source_contract))
+    compiled_contract["provenance"] = resolved_provenance
+    # Honesty: verification status/evidence are never touched or upgraded here.
+    contract_errors = _errors(compiled_contract, "agentx-contract.v2")
+    if contract_errors:
+        raise ValueError(f"Compiled contract failed schema validation: {contract_errors}")
+
+    source_metadata: dict[str, Any] = {
+        "contract_name": source_path.name,
+        "contract_sha256": _canonical_sha256(compiled_contract),
+        "original_provenance": original_provenance,
+    }
+    capability_index: dict[str, Any] | None = None
+    if capability_index_path is not None:
+        index_path = Path(capability_index_path)
+        if index_path.is_symlink():
+            raise ValueError("Capability index must not be a symbolic link")
+        raw_index = index_path.read_bytes()
+        try:
+            loaded_index = json.loads(raw_index.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Capability index must be valid UTF-8 JSON: {exc}") from None
+        index_errors = _errors(loaded_index, "capability-index")
+        if index_errors:
+            raise ValueError(f"Capability index failed schema validation: {index_errors}")
+        capability_index = loaded_index
+        source_metadata["capability_index_name"] = index_path.name
+        source_metadata["capability_index_sha256"] = _sha256_bytes(raw_index)
+
+    bundle: dict[str, Any] = {
+        "bundle_version": BUNDLE_VERSION,
+        "kind": BUNDLE_KIND,
+        "provenance": resolved_provenance,
+        "source_sha256": _sha256_bytes(raw_contract),
+        "source": source_metadata,
+        "contract": compiled_contract,
+    }
+    if capability_index is not None:
+        bundle["capability_index"] = capability_index
+    validate_bundle(bundle)
+    return bundle
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("contract", help="Path to AgentX v2 YAML contract")
+    parser.add_argument("--capability-index", default=None)
+    parser.add_argument("--output", "-o", required=True)
+    parser.add_argument(
+        "--provenance",
+        default=None,
+        choices=sorted(READ_ONLY_PROVENANCE),
+        help="Honest read-only provenance (defaults to source read-only value or CONTRACT_SNAPSHOT)",
+    )
+    args = parser.parse_args(argv)
+    bundle = compile_bundle(
+        args.contract,
+        capability_index_path=args.capability_index,
+        provenance=args.provenance,
+    )
+    output = Path(args.output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(
+        json.dumps(bundle, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    print(
+        json.dumps(
+            {
+                "output": str(output),
+                "provenance": bundle["provenance"],
+                "source_sha256": bundle["source_sha256"],
+                "verification_status": bundle["contract"].get("verification", {}).get("status"),
+            },
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

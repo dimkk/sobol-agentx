@@ -26,6 +26,17 @@ from .remote import (
     RemoteAgentXMcpClient,
 )
 
+READ_ONLY_PROVENANCE = frozenset({"CONTROL_READ_ONLY", "CONTRACT_SNAPSHOT", "DETERMINISTIC_SANDBOX"})
+
+
+def _honest_mode(provenance):
+    if provenance == "LIVE":
+        return NATIVE
+    if provenance in READ_ONLY_PROVENANCE:
+        return provenance
+    return "DEGRADED_UNKNOWN"
+
+
 ROOT = Path(__file__).resolve().parents[1]
 AX = {TOOL_DISCOVER, TOOL_REPORT_FEEDBACK, TOOL_SCENARIO_DETAIL}
 SANDBOX = "DETERMINISTIC_SANDBOX"
@@ -172,7 +183,7 @@ def discover(target, view="agentx", *, native_spec=None):
                 "tools": tools,
                 "view": probe.view,
                 "feedback": feedback,
-                "mode": NATIVE if contract.get("provenance") == "LIVE" else "DEGRADED_UNKNOWN",
+                "mode": _honest_mode(contract.get("provenance")),
             }
         tools = [t for t in tools if t["name"] in reads - AX]
         names = {t["name"] for t in tools}
@@ -255,9 +266,17 @@ def discover(target, view="agentx", *, native_spec=None):
     return {
         "summary": catalog.get("summary", "Flat MCP tools"),
         "view": probe.view,
-        "mode": NATIVE if native else getattr(probe.app, "backend_mode", SANDBOX),
+        "mode": NATIVE
+        if native
+        else getattr(probe.client, "backend_mode", None)
+        or getattr(probe.app, "backend_mode", SANDBOX),
         "capabilities": capabilities,
         "contract_version": catalog.get("contract_version"),
+        **{
+            key: catalog[key]
+            for key in ("product", "product_id", "provenance")
+            if key in catalog
+        },
         "value": catalog.get("value"),
         "verification": catalog.get("verification"),
         "telemetry_events": _validate_evidence(catalog),
