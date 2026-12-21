@@ -1181,6 +1181,13 @@
       const number = String(s.number ?? index + 1).padStart(2, "0");
       return number + ". " + (s.question || s.title || s.id);
     }
+    function toolCountLabel(spec) {
+      const tools = spec.tools.length;
+      const caps = (spec.capabilities || []).length;
+      return "(" + caps + (caps === 1 ? " capability, " : " capabilities, ") +
+        tools + (tools === 1 ? " tool)" : " tools)");
+    }
+
     function draw() {
       clear();
       spec = specs.agentx;
@@ -1210,7 +1217,6 @@
         );
       const tools = $("tools");
       tools.replaceChildren();
-      let renderedTools = 0;
       const listed = new Set();
       const phasesMap = spec.lifecycle || {};
       for (const cap of spec.capabilities || []) {
@@ -1227,24 +1233,20 @@
             cap.intent,
           ),
         );
-        renderedTools++;
       }
       // A plain MCP server can expose tools without an AgentX registry.
-      for (const t of specs.baseline?.tools || [])
+      for (const t of spec.tools || [])
         if (!listed.has(t.name)) {
           tools.append(detail(t.name, t, t.description));
-          renderedTools++;
         }
       if (spec.graphql) {
         tools.append(detail("GraphQL schema", spec.graphql));
-        renderedTools++;
       }
       if (!tools.childElementCount)
         tools.append(node("p", "No product tools available to this caller."));
       const constraints = spec.constraints || {};
       const p = Object.keys(constraints.policies || {}).length;
-      $("toolCount").textContent =
-        "(" + renderedTools + (renderedTools === 1 ? " tool)" : " tools)");
+      $("toolCount").textContent = toolCountLabel(spec);
       $("policyCount").textContent =
         "(" + p + (p === 1 ? " policy)" : " policies)");
       $("access").replaceChildren(

@@ -1,13 +1,20 @@
 """Offline discovery, treatment symmetry and submission format regressions."""
 
 import json
+import shutil
+import subprocess
 from dataclasses import replace
+from http.client import HTTPConnection
 
 import pytest
 from benchmarks import matryoshka_value_benchmark as mat
 from benchmarks import shadowpacer_value_benchmark as pacer
 from benchmarks.value_common import validate_tool_call
-from playground.discovery import AX, Probe, size
+from playground.discovery import AX, ROOT, Probe, factories, size
+from playground.server import serve
+
+from tests.test_contract_registry_and_provenance import _write_bundle
+from tests.test_native_explorer import backend, running  # noqa: F401
 
 
 @pytest.mark.parametrize("build", [mat.build_app, pacer.build_app])
@@ -369,3 +376,132 @@ def test_brief_budget_and_guard_wire_schema():
     assert not validate({"check": "order", "remaining_budget": -1})
     for extra in ("bad", "is_hold", "hold_extra", "hold\n"):
         assert not validate({"check": "order", extra: True})
+
+
+def get(server, key, query="", status=200):
+    conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+    try:
+        conn.request("GET", f"/api/products/{key}/discover{query}")
+        response = conn.getresponse()
+        raw = response.read()
+        assert response.status == status, raw[:200]
+        return json.loads(raw), len(raw)
+    finally:
+        conn.close()
+
+
+def check_product(server, key, origin):
+    full, total = get(server, key)
+    assert set(full) == {"agentx", "baseline"}
+    spec = full["agentx"]
+    brief, length = get(server, key, "?mode=brief")
+    assert length <= 2048
+    assert brief["product_id"] == key
+    assert brief["origin"] == spec["origin"] == origin
+    assert brief["mode"] == spec["mode"]
+    assert brief["summary"]
+    assert not brief["truncated"]
+    assert brief["tool_count"] == len(spec["tools"])
+    assert brief["capability_ids"] == [c["name"] for c in spec["capabilities"]]
+    assert brief["has_verification"] == bool(spec["verification"])
+    assert brief["feedback_enabled"] == bool((spec["feedback"] or {}).get("enabled"))
+    assert [s["id"] for s in brief["scenarios"]] == [s["id"] for s in spec["scenarios"]]
+    assert all(set(s) == {"id", "title"} for s in brief["scenarios"])
+    story = spec["scenarios"][0]
+    detail, count = get(server, key, "?mode=scenario&scenario_id=" + story["id"])
+    assert count < total
+    assert detail["scenario"] == story
+    assert "baseline" not in detail and "scenarios" not in detail
+    refs = set(story.get("capability_refs", []) + story.get("callable_tools", []))
+    assert detail["capabilities"] == [c for c in spec["capabilities"] if c["name"] in refs]
+    for name in list(refs):
+        refs.update(spec["lifecycle"].get(name, {}).values())
+    assert detail["tools"] == [t for t in spec["tools"] if t["name"] in refs]
+    get(server, key, "?mode=scenario&scenario_id=nonexistent", 404)
+    assert get(server, key) == (full, total)
+    return spec
+
+
+def test_sandboxes_and_registry(tmp_path):
+    products = []
+    for mode in ("CONTROL_READ_ONLY", "CONTRACT_SNAPSHOT", "DETERMINISTIC_SANDBOX"):
+        key = mode.lower()
+        path = tmp_path / (key + ".json")
+        _write_bundle(path, provenance=mode)
+        products.append(dict(type="contract", id=key, bundle_path=path.name, provenance=mode))
+    registry = tmp_path / "registry.json"
+    registry.write_text(json.dumps({"products": products}))
+    with running(serve(port=0, registry_file=str(registry))) as server:
+        for key in factories():
+            check_product(server, key, "builtin_sandbox")
+        for product in products:
+            check_product(server, product["id"], "registry_contract_bundle")
+        detail, _ = get(
+            server, "demo_editorial_assistant", "?mode=scenario&scenario_id=draft_publish_update"
+        )
+        assert {t["name"] for t in detail["tools"]} == {
+            phase + "_draft_publish_update" for phase in ("plan", "apply", "verify", "rollback")
+        }
+
+
+def test_native_and_tool_labels(backend):  # noqa: F811
+    backend.contract["constraints"]["limitations"].append("x" * 101000)
+    with running(serve(port=0, shadowpacer_url=backend.url)) as server:
+        key = "shadowpacer_live"
+        assert get(server, key)[1] > 100000
+        live = check_product(server, key, "builtin_live")
+        specs = [
+            get(server, k)[0]["agentx"]
+            for k in ("quickstart_release_gate", "demo_editorial_assistant", "matryoshka")
+        ] + [live]
+        backend.rows[0]["question"] = "Read /private/data"
+        backend.contract["summary"] = "token=" + "sensitive"
+        backend.rows.extend(
+            dict(backend.rows[1], id=f"extra_{i}", question="\u2603" * 120) for i in range(150)
+        )
+        brief, length = get(server, key, "?mode=brief")
+        assert brief["truncated"] and length <= 2048
+        assert "/private" not in str(brief) and "sensitive" not in str(brief)
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node required to execute Explorer JavaScript")
+    html = (ROOT / "playground/static/index.html").read_text(encoding="utf8")
+    helper = html[html.index("function toolCountLabel") : html.index("function draw()")]
+    script = (
+        helper
+        + 'console.log(JSON.stringify(JSON.parse(require("fs").readFileSync(0)).map(toolCountLabel)))'
+    )
+    output = subprocess.run(
+        [node, "-e", script],
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        input=json.dumps(specs),
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    assert json.loads(output.stdout) == [
+        "(1 capability, 4 tools)",
+        "(3 capabilities, 8 tools)",
+        "(21 capabilities, 26 tools)",
+        "(1 capability, 2 tools)",
+    ]
+
+
+def test_invalid_queries_fail_before_discovery():
+    with running(serve(port=0)) as server:
+        for query in (
+            "mode=bogus",
+            "mode=",
+            "mode=brief&mode=brief",
+            "mode=brief&x=1",
+            "mode=brief&scenario_id=x",
+            "scenario_id=x",
+            "mode=scenario",
+            "mode=scenario&scenario_id=",
+            "mode=scenario&scenario_id=a%2Fb",
+            "mode=scenario&scenario_id=%FF",
+            "mode=scenario&scenario_id=one&scenario_id=two",
+        ):
+            get(server, "matryoshka", "?" + query, 400)
+        assert not server.discovery
