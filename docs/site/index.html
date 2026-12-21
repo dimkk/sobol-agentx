@@ -1194,11 +1194,11 @@
       const outcome = normalize(outcomeText);
       if (!text || !outcome) return false;
       if (text === outcome) return true;
-      const stem = text.replace(/(?:\.\.\.|\u2026)\s*$/, "").trim();
+      if (!/(?:\.\.\.|\u2026)$/.test(text)) return false;
+      const stem = text.replace(/(?:\.\.\.|\u2026)$/, "").trim();
       if (!stem || !outcome.startsWith(stem)) return false;
-      if (stem.length === outcome.length) return true;
-      const next = outcome.charAt(stem.length);
-      return !/[A-Za-z0-9]/.test(next);
+      const rest = outcome.slice(stem.length);
+      return rest === "" || /^\s/.test(rest);
     }
 
     function draw() {

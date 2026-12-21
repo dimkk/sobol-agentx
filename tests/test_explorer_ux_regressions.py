@@ -360,7 +360,7 @@ def test_explorer_summary_prefix_helper_dedupes():
       empty: summaryIsOutcomePrefix("", "Long outcome text"),
       equal: summaryIsOutcomePrefix("Long outcome text", "Long outcome text"),
       truncated: summaryIsOutcomePrefix("Long outcome...", "Long outcome text"),
-      prefix: summaryIsOutcomePrefix("Long outcome", "Long outcome text"),
+      plainPrefix: summaryIsOutcomePrefix("Long outcome", "Long outcome text"),
       ellipsis: summaryIsOutcomePrefix("Long outcome\\u2026", "Long outcome text"),
       distinct: summaryIsOutcomePrefix("Different summary", "Long outcome text"),
     }));
@@ -377,7 +377,7 @@ def test_explorer_summary_prefix_helper_dedupes():
         "empty": False,
         "equal": True,
         "truncated": True,
-        "prefix": True,
+        "plainPrefix": False,
         "ellipsis": True,
         "distinct": False,
     }
@@ -398,6 +398,11 @@ def test_explorer_summary_prefix_helper_preserves_distinct_and_partial_word_pref
     console.log(JSON.stringify({
       distinctNumeric: summaryIsOutcomePrefix("Pay $10", "Pay $100 per month"),
       truncatedPartialNumeric: summaryIsOutcomePrefix("Pay $10...", "Pay $100 per month"),
+      decimalPlain: summaryIsOutcomePrefix("Pay $10", "Pay $10.99 per month"),
+      decimalTruncated: summaryIsOutcomePrefix("Pay $10...", "Pay $10.99 per month"),
+      thousandsTruncated: summaryIsOutcomePrefix("Pay $10...", "Pay $10,000 per month"),
+      cafPlain: summaryIsOutcomePrefix("Caf", "Caf\\u00e9 booking"),
+      cafTruncated: summaryIsOutcomePrefix("Caf...", "Caf\\u00e9 booking"),
       partialWordTruncated: summaryIsOutcomePrefix("Run...", "Running tests"),
       partialWordPlain: summaryIsOutcomePrefix("Run", "Running fast"),
       trueWordBoundaryTruncated: summaryIsOutcomePrefix(
@@ -412,6 +417,7 @@ def test_explorer_summary_prefix_helper_preserves_distinct_and_partial_word_pref
         "  Faithful   translation... ",
         "Faithful   translation\\nof owner intent",
       ),
+      exactWhitespace: summaryIsOutcomePrefix("Exact match", "Exact   match"),
       distinctNoNumeric: summaryIsOutcomePrefix("Pay", "Payment due"),
     }));
     """
@@ -426,11 +432,17 @@ def test_explorer_summary_prefix_helper_preserves_distinct_and_partial_word_pref
         assert json.loads(output.stdout) == {
             "distinctNumeric": False,
             "truncatedPartialNumeric": False,
+            "decimalPlain": False,
+            "decimalTruncated": False,
+            "thousandsTruncated": False,
+            "cafPlain": False,
+            "cafTruncated": False,
             "partialWordTruncated": False,
             "partialWordPlain": False,
             "trueWordBoundaryTruncated": True,
             "trueWordBoundaryEllipsis": True,
             "normalizedWhitespace": True,
+            "exactWhitespace": True,
             "distinctNoNumeric": False,
         }
 
