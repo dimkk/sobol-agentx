@@ -28,6 +28,10 @@ def operator(tmp_path):
 
 
 def request(port, route, body=None, *, status=200, cookie=None, **headers):
+    if route != SESSION:
+        headers.setdefault("Origin", f"http://127.0.0.1:{port}")
+        if headers["Origin"] is None:
+            del headers["Origin"]
     if cookie:
         headers["Cookie"] = cookie
     if body is not None:
@@ -80,7 +84,7 @@ def test_credentials_and_origin(operator):
         assert result == {"error": "Valid session token required"}
     for headers in ({"Authorization": "Bearer " + token}, {"X-AgentX-Token": token}):
         assert request(port, LOGIN, **headers)[0]["authenticated"]
-        assert request(port, RESET, {}, **headers)[0]["reset"]
+        assert request(port, RESET, {}, Origin=None, **headers)[0]["reset"]
     cookie = login(port, token)
     for route in (LOGIN, LOGOUT):
         for headers in ({"Origin": "https://example.org"}, {"Host": "example.org"}):
@@ -112,3 +116,45 @@ def test_oldest_session_evicted(operator):
     request(port, RESET, {}, cookie=cookies[0], status=401)
     for cookie in (cookies[1], cookies[-1]):
         request(port, RESET, {}, cookie=cookie)
+
+
+@pytest.mark.parametrize("origin", [None, "", "null", "https://example.org", "http://localhost:1"])
+def test_origin_required(operator, origin):
+    port, token, _ = operator
+    cookie = login(port, token)
+    for route in (LOGIN, LOGOUT, RESET):
+        headers = {"Origin": origin}
+        if route != RESET:
+            headers["X-AgentX-Token"] = token
+        assert request(port, route, {}, cookie=cookie, status=403, **headers) == (
+            {"error": "Local origin required"},
+            None,
+        )
+    if origin is not None:
+        request(port, RESET, {}, status=403, Origin=origin, **{"X-AgentX-Token": token})
+    assert request(port, SESSION, cookie=cookie)[0]["authenticated"]
+
+
+def test_malformed_cookie(operator):
+    port, token, _ = operator
+    malformed = login(port, token) + "; bad@key=x"
+    assert not request(port, SESSION, cookie=malformed)[0]["authenticated"]
+    request(port, RESET, {}, cookie=malformed, status=401)
+
+
+def test_login_body_limit(operator):
+    port, token, _ = operator
+    request(port, LOGIN, {"token": "x" * 65537}, status=413)
+    for length, status in (("65537", 413), ("-1", 400), ("invalid", 400)):
+        headers = {"Content-Length": length, "X-AgentX-Token": token}
+        assert request(port, LOGIN, status=status, **headers)[1] is None
+
+
+def test_relogin_revokes_previous_cookie(operator):
+    port, token, _ = operator
+    old = login(port, token)
+    _, header = request(port, LOGIN, {"token": token}, cookie=old)
+    new = header.split(";", 1)[0]
+    assert new != old
+    request(port, RESET, {}, cookie=old, status=401)
+    request(port, RESET, {}, cookie=new)
