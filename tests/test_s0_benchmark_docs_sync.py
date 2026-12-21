@@ -16,6 +16,7 @@ DOCS = (
     "docs/benchmarks/s0-discovery-overhead.md",
     "docs/WHITEPAPER.md",
     "docs/DOGFOOD-FINDINGS.md",
+    "README.md",
 )
 
 
@@ -192,3 +193,140 @@ def test_write_propagates_artifact_change_across_all_docs(tmp_path: Path) -> Non
     assert "60,867" not in dogfood
 
     assert run_sync(root, "--check").returncode == 0
+
+
+def test_check_rejects_unformatted_metric_sentence(tmp_path: Path) -> None:
+    root = make_repo_copy(tmp_path)
+    doc = root / "docs" / "benchmarks" / "s0-discovery-overhead.md"
+    original = doc.read_text(encoding="utf-8")
+    mutated = original.replace(
+        "## Reconciled Totals",
+        "S0 discovery bytes totaled 2968.\n\n## Reconciled Totals",
+        1,
+    )
+    assert mutated != original
+    doc.write_text(mutated, encoding="utf-8", newline="\n")
+
+    drift = run_sync(root, "--check")
+    assert drift.returncode != 0
+    combined = drift.stdout + drift.stderr
+    assert "2968" in combined
+    assert "outside generated block" in combined
+
+
+def test_check_rejects_backticked_tool_call_metric(tmp_path: Path) -> None:
+    root = make_repo_copy(tmp_path)
+    doc = root / "docs" / "benchmarks" / "s0-discovery-overhead.md"
+    original = doc.read_text(encoding="utf-8")
+    mutated = original.replace(
+        "## Reconciled Totals",
+        "AgentX used `28` tool calls.\n\n## Reconciled Totals",
+        1,
+    )
+    assert mutated != original
+    doc.write_text(mutated, encoding="utf-8", newline="\n")
+
+    drift = run_sync(root, "--check")
+    assert drift.returncode != 0
+    combined = drift.stdout + drift.stderr
+    assert "28 tool calls" in combined
+    assert "outside generated block" in combined
+
+
+def test_check_rejects_figure_in_whitepaper_51_readme_and_headings(tmp_path: Path) -> None:
+    cases = (
+        (
+            "whitepaper_51",
+            "docs/WHITEPAPER.md",
+            lambda text: text.replace(
+                "### 5.2",
+                "Legacy S0 discovery bytes totaled 2,968.\n\n### 5.2",
+                1,
+            ),
+        ),
+        (
+            "readme",
+            "README.md",
+            lambda text: text.replace(
+                "## Research, Benchmarks & Documentation",
+                "Legacy S0 discovery bytes totaled 2,968.\n\n"
+                "## Research, Benchmarks & Documentation",
+                1,
+            ),
+        ),
+        (
+            "s0_heading",
+            "docs/benchmarks/s0-discovery-overhead.md",
+            lambda text: text.replace(
+                "# S0 Discovery Overhead Microbenchmark",
+                "# S0 Discovery Overhead 2,968 Microbenchmark",
+                1,
+            ),
+        ),
+    )
+    for name, rel, mutate in cases:
+        root = make_repo_copy(tmp_path / name)
+        doc = root / rel
+        original = doc.read_text(encoding="utf-8")
+        mutated = mutate(original)
+        assert mutated != original, name
+        assert "2,968" in mutated, name
+        doc.write_text(mutated, encoding="utf-8", newline="\n")
+
+        drift = run_sync(root, "--check")
+        assert drift.returncode != 0, name
+        combined = drift.stdout + drift.stderr
+        assert "2,968" in combined, name
+        assert "outside generated block" in combined, name
+
+
+def test_write_generates_distinct_unequal_score_narrative(tmp_path: Path) -> None:
+    root = make_repo_copy(tmp_path)
+    artifact_path = root / "benchmarks" / "s0-deterministic-results.json"
+    artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+    for row in artifact["rows"]:
+        if row["view"] == "agentx" and row["product"] == "quickstart_release_gate":
+            row["passed"] = False
+    artifact_path.write_text(
+        json.dumps(artifact, indent=2) + "\n", encoding="utf-8", newline="\n"
+    )
+
+    drift = run_sync(root, "--check")
+    assert drift.returncode != 0
+    combined = drift.stdout + drift.stderr
+    assert "5/6" in combined
+    assert "4/6" in combined
+
+    write = run_sync(root, "--write")
+    assert write.returncode == 0, write.stdout + write.stderr
+    unequal = "Baseline passed 5/6 tasks and AgentX passed 4/6 tasks"
+    for rel in (
+        "docs/BENCHMARK_METHODS.md",
+        "docs/benchmarks/s0-discovery-overhead.md",
+        "docs/WHITEPAPER.md",
+        "docs/DOGFOOD-FINDINGS.md",
+    ):
+        text = (root / rel).read_text(encoding="utf-8")
+        assert unequal in text, rel
+        assert "both arms scored" not in text, rel
+        assert "Both arms passed five of six" not in text, rel
+        assert "each scoring" not in text, rel
+
+    assert run_sync(root, "--check").returncode == 0
+
+    # Equal-score prose inside a generated block must be rejected against the
+    # unequal canonical artifact.
+    whitepaper_path = root / "docs" / "WHITEPAPER.md"
+    whitepaper = whitepaper_path.read_text(encoding="utf-8")
+    assert unequal in whitepaper
+    stale = whitepaper.replace(
+        unequal,
+        "Both arms passed five of six evidence checks",
+        1,
+    )
+    assert stale != whitepaper
+    whitepaper_path.write_text(stale, encoding="utf-8", newline="\n")
+
+    equal_prose_drift = run_sync(root, "--check")
+    assert equal_prose_drift.returncode != 0
+    assert "whitepaper-s0-summary" in (equal_prose_drift.stdout + equal_prose_drift.stderr)

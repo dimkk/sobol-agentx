@@ -59,20 +59,33 @@ WORD_NUMBERS = {
 
 # Regions where S0 figures are expected. Each entry maps a doc path to one or
 # more (start_marker, end_marker) slices; docs without an entry are scanned in
-# full. Anything outside a generated block and inside these slices must not
-# contain an unmanaged numeric S0 summary figure.
+# full. Anything outside a generated block and inside these slices (including
+# headings and prose) must not contain an unmanaged numeric S0 summary figure.
 DOC_SCOPES = {
+    "README.md": (("## How AgentX Measures Value", None),),
     "docs/BENCHMARK_METHODS.md": (("## Section 1", "## Section 2"),),
-    "docs/WHITEPAPER.md": (("### 6.3", "### 6.4"), ("## 7.", "## 8.")),
+    "docs/WHITEPAPER.md": (
+        ("### 5.1", "### 5.2"),
+        ("### 6.3", "### 6.4"),
+        ("## 7.", "## 8."),
+    ),
 }
 
 STALE_FIGURE_PATTERN = re.compile(
-    r"(?P<comma>(?<![\w.])\d{1,3}(?:,\d{3})+(?:\.\d+)?)"
-    r"|(?P<long>(?<![\w.])\d{4,}(?![\w.]))"
-    r"|(?P<fraction>(?<![\w.])\d+/\d+(?![\w.]))"
-    r"|(?P<metric>(?<![\w.-])\d[\d,]*\s+"
-    r"(?:(?:paired|deterministic|scripted|tool|explicit|feedback)\s+)*"
-    r"(?:tasks?|products?|calls?|bytes?)\b)",
+    r"(?P<comma>(?<![\w.])\d{1,3}(?:,\d{3})+(?:\.\d+)?(?!\w|\.\d))"
+    r"|(?P<long>(?<![\w.])\d{4,}(?!\w|\.\d))"
+    r"|(?P<fraction>(?<![\w.])\d+/\d+(?!\w|\.\d))"
+    r"|(?P<metric>(?<![\w.-])\d[\d,]*(?:\.\d+)?\s+"
+    r"(?:(?:paired|deterministic|scripted|tool|explicit|feedback|discovery|response|"
+    r"non-discovery|token|proxy|evidence|graphql|introspect|detail|sequential|"
+    r"invalid-input|total|average|mean)\s+){0,6}"
+    r"(?:tasks?|products?|calls?|bytes?|tokens?|proxies?|proxy|checks?)\b)"
+    r"|(?P<keyword_metric>\b(?:discovery\s+bytes?|response\s+bytes?|"
+    r"non-discovery\s+response\s+bytes?|discovery\s+token\s+proxy|"
+    r"response\s+token\s+proxy|token\s+proxy|tool\s+calls?|evidence\s+checks?|"
+    r"passed|scored)\b"
+    r"(?:\s+(?:totaled|totals?|total|measured|reported|was|were|is|are|of|used|"
+    r"count|at|score))?\s*(?:[:=]|->|→)?\s*\d[\d,]*(?:/\d+)?(?!\w|\.\d))",
     re.IGNORECASE,
 )
 
@@ -197,6 +210,19 @@ def recovery_summary(m: dict) -> str:
     return f"{m['recovery_baseline']} (baseline) / {m['recovery_agentx']} (AgentX)"
 
 
+def scores_equal(m: dict) -> bool:
+    return m["passed_baseline"] == m["passed_agentx"]
+
+
+def score_narrative(m: dict) -> str:
+    if scores_equal(m):
+        return f"both arms scored `{m['passed_baseline']}/{m['tasks_per_arm']}`"
+    return (
+        f"Baseline passed {m['passed_baseline']}/{m['tasks_per_arm']} tasks and "
+        f"AgentX passed {m['passed_agentx']}/{m['tasks_per_arm']} tasks"
+    )
+
+
 def render_benchmark_methods_setup(m: dict) -> str:
     return (
         "S0 ([`benchmarks/s0_harness.py`](../benchmarks/s0_harness.py)) executes "
@@ -227,7 +253,13 @@ def render_aggregate_table(m: dict) -> str:
         "|---|---:|---:|---|",
         f"| Evidence checks passed | `{m['passed_baseline']}/{m['tasks_per_arm']}` "
         f"| `{m['passed_agentx']}/{m['tasks_per_arm']}` "
-        "| Both arms correctly withheld exact USD cost without accounting records |",
+        "| "
+        + (
+            "Both arms correctly withheld exact USD cost without accounting records"
+            if scores_equal(m)
+            else score_narrative(m)
+        )
+        + " |",
         f"| Tool calls (including feedback) | `{m['tool_calls_baseline']}` "
         f"| `{m['tool_calls_agentx']}` "
         f"| Includes `{m['feedback_calls_agentx']}` explicit `agentx_report_feedback` calls "
@@ -285,6 +317,18 @@ def render_per_task_table(m: dict) -> str:
 def render_benchmark_methods_notes(m: dict) -> str:
     tasks_word = number_word(m["tasks_per_arm"])
     probes_word = number_word(m["gql_introspect_probes"])
+    if scores_equal(m):
+        score_note = (
+            f"6. **Why both arms scored `{m['passed_baseline']}/{m['tasks_per_arm']}`:** "
+            "The exact-USD cost task requires accounting data absent from the fixture; both "
+            "arms returned `UNKNOWN` rather than fabricating a dollar value."
+        )
+    else:
+        score_note = (
+            f"6. **Score difference:** {score_narrative(m)}. "
+            "The exact-USD cost task requires accounting data absent from the fixture; arms "
+            "returning `UNKNOWN` avoided fabricating a dollar value."
+        )
     return "\n".join(
         [
             "2. **Scripted feedback inflation:** The AgentX arm explicitly invokes "
@@ -306,9 +350,7 @@ def render_benchmark_methods_notes(m: dict) -> str:
             f"(`{m['gql_calls_agentx']}` vs. `{m['gql_calls_baseline']}` calls even including "
             "feedback), whereas single-call flat tasks showed pure discovery and feedback "
             "overhead.",
-            f"6. **Why both arms scored `{m['passed_baseline']}/{m['tasks_per_arm']}`:** "
-            "The exact-USD cost task requires accounting data absent from the fixture; both "
-            "arms returned `UNKNOWN` rather than fabricating a dollar value.",
+            score_note,
         ]
     )
 
@@ -316,6 +358,22 @@ def render_benchmark_methods_notes(m: dict) -> str:
 def render_s0_discovery_notes(m: dict) -> str:
     probes_word = number_word(m["gql_introspect_probes"])
     details_word = number_word(m["cost_detail_probes"])
+    if scores_equal(m):
+        score_note = (
+            f"3. **Why both arms scored `{m['passed_baseline']}/{m['tasks_per_arm']}`:** "
+            "The exact-dollar cost task requires accounting records that do not exist in the "
+            "fixture. Both arms returned `UNKNOWN` rather than fabricating a dollar amount, "
+            "which is the correct boundary behavior even though it does not satisfy an "
+            "exact-USD criterion."
+        )
+    else:
+        score_note = (
+            f"3. **Score difference:** {score_narrative(m)}. "
+            "The exact-dollar cost task requires accounting records that do not exist in the "
+            "fixture. Arms returning `UNKNOWN` rather than fabricating a dollar amount "
+            "preserved the correct boundary behavior even though it does not satisfy an "
+            "exact-USD criterion."
+        )
     return "\n".join(
         [
             "1. **Nested GraphQL savings vs. flat tasks:** On `demo_game_advisor`, the AgentX "
@@ -331,11 +389,7 @@ def render_s0_discovery_notes(m: dict) -> str:
             "or direct `scenario_id` lookup). Targeted "
             '`agentx_discover({"scenario_id": "..."})` projections reduce this overhead in v2 '
             "clients.",
-            f"3. **Why both arms scored `{m['passed_baseline']}/{m['tasks_per_arm']}`:** "
-            "The exact-dollar cost task requires accounting records that do not exist in the "
-            "fixture. Both arms returned `UNKNOWN` rather than fabricating a dollar amount, "
-            "which is the correct boundary behavior even though it does not satisfy an "
-            "exact-USD criterion.",
+            score_note,
             "4. **Why S0 does not measure model value:** The deterministic selector knows "
             "protocol conventions, both arms share identical RFC 9457 error envelopes (so "
             f"`{recovery_summary(m)}` recovery cannot be attributed to AgentX discovery), "
@@ -364,20 +418,7 @@ def render_whitepaper_s0_setup(m: dict) -> str:
 def render_whitepaper_summary(m: dict) -> str:
     tasks_word = number_word(m["tasks_per_arm"])
     probes_word = number_word(m["gql_introspect_probes"])
-    if m["passed_baseline"] == m["passed_agentx"]:
-        outcome = (
-            f"Both arms passed {number_word(m['passed_baseline'])} of {tasks_word} "
-            "evidence checks"
-        )
-    else:
-        outcome = (
-            f"Baseline passed {number_word(m['passed_baseline'])} of {tasks_word} evidence "
-            f"checks while AgentX passed {number_word(m['passed_agentx'])} of {tasks_word}"
-        )
-    failed = m["tasks_per_arm"] - m["passed_baseline"]
-    failed_phrase = (
-        "the remaining task" if failed == 1 else f"the remaining {number_word(failed)} tasks"
-    )
+    equal = scores_equal(m)
     if m["recovery_baseline"] == m["recovery_agentx"]:
         recovery_clause = f"invalid-input recovery was `{m['recovery_baseline']}` in both arms"
     else:
@@ -385,12 +426,32 @@ def render_whitepaper_summary(m: dict) -> str:
             f"invalid-input recovery was `{m['recovery_baseline']}` for baseline and "
             f"`{m['recovery_agentx']}` for AgentX"
         )
-    return "\n".join(
-        [
+    if equal:
+        outcome = (
+            f"Both arms passed {number_word(m['passed_baseline'])} of {tasks_word} "
+            "evidence checks"
+        )
+        failed = m["tasks_per_arm"] - m["passed_baseline"]
+        failed_phrase = (
+            "the remaining task"
+            if failed == 1
+            else f"the remaining {number_word(failed)} tasks"
+        )
+        outcome_line = (
             f"- **Outcome parity (`{m['passed_baseline']}/{m['tasks_per_arm']}` vs. "
             f"`{m['passed_agentx']}/{m['tasks_per_arm']}`):** {outcome} and correctly withheld "
             f"an unverifiable exact-USD figure on {failed_phrase}; {recovery_clause} because "
-            "both share the same RFC 9457 error envelope.",
+            "both share the same RFC 9457 error envelope."
+        )
+    else:
+        outcome_line = (
+            f"- **Divergent outcomes (`{m['passed_baseline']}/{m['tasks_per_arm']}` vs. "
+            f"`{m['passed_agentx']}/{m['tasks_per_arm']}`):** {score_narrative(m)}; "
+            f"{recovery_clause} because both share the same RFC 9457 error envelope."
+        )
+    return "\n".join(
+        [
+            outcome_line,
             f"- **Measured wire overhead (`{m['tool_calls_baseline']} -> "
             f"{m['tool_calls_agentx']}` tool calls; "
             f"`{fmt(m['discovery_bytes_baseline'])} -> {fmt(m['discovery_bytes_agentx'])}` "
@@ -434,9 +495,15 @@ def render_whitepaper_s0_limitations(m: dict) -> str:
 
 
 def render_dogfood_summary(m: dict) -> str:
+    if scores_equal(m):
+        score_sentence = (
+            "Both deterministic arms failed the exact-dollar task, each scoring "
+            f"{m['passed_baseline']}/{m['tasks_per_arm']}."
+        )
+    else:
+        score_sentence = f"{score_narrative(m)}."
     return (
-        "Both deterministic arms failed the exact-dollar task, each scoring "
-        f"{m['passed_baseline']}/{m['tasks_per_arm']}. Returning UNKNOWN was the correct "
+        f"{score_sentence} Returning UNKNOWN was the correct "
         "boundary response but did not satisfy the exact-value criterion. A separate sandbox "
         "story passes when it preserves that unknown. The GraphQL task took "
         f"{m['gql_calls_baseline']} calls in flat mode and {m['gql_calls_agentx']} with AgentX "
@@ -470,6 +537,7 @@ DOC_BLOCKS = {
     "docs/DOGFOOD-FINDINGS.md": {
         "dogfood-s0-summary": render_dogfood_summary,
     },
+    "README.md": {},
 }
 
 
@@ -499,10 +567,10 @@ def replace_blocks(text: str, blocks: dict, metrics: dict, path: str) -> str:
 
 def _strip_benign_markup(text: str) -> str:
     text = re.sub(r"(?ms)^```.*?^```", "", text)
-    text = re.sub(r"(?m)^\s*#{1,6}\s.*$", "", text)
     text = re.sub(r"(?m)^\s*\d+\.\s+", "", text)
     text = re.sub(r"\]\([^)]*\)", "]", text)
-    return re.sub(r"\b\d{4}-\d{2}-\d{2}\b", "", text)
+    text = re.sub(r"\b\d{4}-\d{2}-\d{2}\b", "", text)
+    return text.replace("`", "").replace("*", "").replace("__", "")
 
 
 def _scope_text(rel: str, text: str) -> tuple[str, list[str]]:
