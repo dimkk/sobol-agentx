@@ -85,11 +85,18 @@ def test_check_detects_drift_and_write_repairs_idempotently(tmp_path: Path) -> N
 
 def test_check_rejects_stale_two_thousand_nine_sixty_eight_figure(tmp_path: Path) -> None:
     root = make_repo_copy(tmp_path)
+    artifact = json.loads(
+        (root / "benchmarks" / "s0-deterministic-results.json").read_text(encoding="utf-8")
+    )
+    game_row = next(
+        r for r in artifact["rows"] if r["product"] == "demo_game_advisor" and r["view"] == "agentx"
+    )
+    expected_bytes = f"{game_row['discovery_bytes']:,}"
     doc = root / "docs" / "benchmarks" / "s0-discovery-overhead.md"
     original = doc.read_text(encoding="utf-8")
-    assert "`12,968`" in original
+    assert f"`{expected_bytes}`" in original
 
-    mutated = original.replace("`12,968`", "`2,968`", 2)
+    mutated = original.replace(f"`{expected_bytes}`", "`2,968`", 2)
     assert mutated != original
     assert "`2,968`" in mutated
     doc.write_text(mutated, encoding="utf-8", newline="\n")
@@ -99,7 +106,7 @@ def test_check_rejects_stale_two_thousand_nine_sixty_eight_figure(tmp_path: Path
     combined = drift.stdout + drift.stderr
     assert "drifted from artifact" in combined
     assert "`2,968`" in combined
-    assert "`12,968`" in combined
+    assert f"`{expected_bytes}`" in combined
 
     repaired = run_sync(root, "--write")
     assert repaired.returncode == 0, repaired.stdout + repaired.stderr
@@ -157,10 +164,24 @@ def test_write_propagates_artifact_change_across_all_docs(tmp_path: Path) -> Non
     root = make_repo_copy(tmp_path)
     artifact_path = root / "benchmarks" / "s0-deterministic-results.json"
     artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+    agentx_rows = [r for r in artifact["rows"] if r["view"] == "agentx"]
+    old_total_bytes = sum(r["discovery_bytes"] for r in agentx_rows)
+    old_total_tokens = sum(r["discovery_token_proxy"] for r in agentx_rows)
+    old_game_bytes = 0
+    old_game_tokens = 0
     for row in artifact["rows"]:
         if row["product"] == "demo_game_advisor" and row["view"] == "agentx":
-            row["discovery_bytes"] = 13968
-            row["discovery_token_proxy"] = 3492
+            old_game_bytes = row["discovery_bytes"]
+            old_game_tokens = row["discovery_token_proxy"]
+            row["discovery_bytes"] = old_game_bytes + 1000
+            row["discovery_token_proxy"] = old_game_tokens + 250
+    new_game_bytes = old_game_bytes + 1000
+    new_game_tokens = old_game_tokens + 250
+    new_total_bytes = old_total_bytes + 1000
+    new_total_tokens = old_total_tokens + 250
+    expected_sum = " + ".join(
+        f"{r['discovery_bytes']:,}" for r in artifact["rows"] if r["view"] == "agentx"
+    )
     artifact_path.write_text(
         json.dumps(artifact, indent=2) + "\n", encoding="utf-8", newline="\n"
     )
@@ -168,29 +189,34 @@ def test_write_propagates_artifact_change_across_all_docs(tmp_path: Path) -> Non
     drift = run_sync(root, "--check")
     assert drift.returncode != 0
     drift_output = drift.stdout + drift.stderr
-    assert "12,968" in drift_output
-    assert "3,242" in drift_output
+    assert f"{old_game_bytes:,}" in drift_output
+    assert f"{old_game_tokens:,}" in drift_output
 
     write = run_sync(root, "--write")
     assert write.returncode == 0, write.stdout + write.stderr
 
     for rel in ("docs/BENCHMARK_METHODS.md", "docs/benchmarks/s0-discovery-overhead.md"):
         text = (root / rel).read_text(encoding="utf-8")
-        assert "13,968" in text
-        assert "3,492" in text
-        assert "61,867" in text
-        assert "15,469" in text
-        for stale in ("12,968", "3,242", "60,867", "15,219"):
+        assert f"{new_game_bytes:,}" in text
+        assert f"{new_game_tokens:,}" in text
+        assert f"{new_total_bytes:,}" in text
+        assert f"{new_total_tokens:,}" in text
+        for stale in (
+            f"{old_game_bytes:,}",
+            f"{old_game_tokens:,}",
+            f"{old_total_bytes:,}",
+            f"{old_total_tokens:,}",
+        ):
             assert stale not in text
-        assert "13,968 + 11,416 + 11,041 + 8,650 + 10,319 + 6,473" in text
+        assert expected_sum in text
 
     whitepaper = (root / "docs" / "WHITEPAPER.md").read_text(encoding="utf-8")
-    assert "61,867" in whitepaper
-    assert "60,867" not in whitepaper
+    assert f"{new_total_bytes:,}" in whitepaper
+    assert f"{old_total_bytes:,}" not in whitepaper
 
     dogfood = (root / "docs" / "DOGFOOD-FINDINGS.md").read_text(encoding="utf-8")
-    assert "61,867" in dogfood
-    assert "60,867" not in dogfood
+    assert f"{new_total_bytes:,}" in dogfood
+    assert f"{old_total_bytes:,}" not in dogfood
 
     assert run_sync(root, "--check").returncode == 0
 

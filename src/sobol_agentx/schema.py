@@ -170,6 +170,8 @@ def _message_for_error(error: Any) -> str:
         return "Array items must be unique."
     if keyword == "pattern":
         return "String does not match the required pattern."
+    if keyword == "independent_verifier" and error.message:
+        return str(error.message)
     return f"Document violates schema keyword '{keyword}'."
 
 
@@ -250,14 +252,62 @@ def matching_observations(observations, goal_scope_id, required_components, *, n
     return matched
 
 
+def _independent_acceptance_violations(acceptance: Mapping[str, Any]) -> list[Violation]:
+    issues: list[Violation] = []
+    performer = acceptance.get("performer_id")
+    verifier = acceptance.get("verifier_id")
+    if verifier is not None and performer is not None and verifier == performer:
+        issues.append(
+            Violation(
+                "independent_verifier",
+                ("independent_acceptance", "verifier_id"),
+                "verifier_id must differ from performer_id.",
+            )
+        )
+    ta_verifier = acceptance.get("ta_verifier_id")
+    ba_verifier = acceptance.get("ba_verifier_id")
+    if ta_verifier is not None and performer is not None and ta_verifier == performer:
+        issues.append(
+            Violation(
+                "independent_verifier",
+                ("independent_acceptance", "ta_verifier_id"),
+                "ta_verifier_id must differ from performer_id.",
+            )
+        )
+    if ba_verifier is not None and performer is not None and ba_verifier == performer:
+        issues.append(
+            Violation(
+                "independent_verifier",
+                ("independent_acceptance", "ba_verifier_id"),
+                "ba_verifier_id must differ from performer_id.",
+            )
+        )
+    if ta_verifier is not None and ba_verifier is not None and ta_verifier == ba_verifier:
+        issues.append(
+            Violation(
+                "independent_verifier",
+                ("independent_acceptance", "ba_verifier_id"),
+                "ta_verifier_id must differ from ba_verifier_id.",
+            )
+        )
+    return issues
+
+
 def _semantic_errors(document, schema_id):
     if schema_id == "urn:agentx:schema:agentx-contract:2":
-        runtime = document["verification"].get("runtime_conformance")
+        verification = document["verification"]
+        runtime = verification.get("runtime_conformance")
         if runtime is not None:
             try:
                 _runtime_checks(runtime)
             except ValueError:
                 yield Violation("runtime_conformance", ("verification", "runtime_conformance"))
+        fresh = verification.get("freshness")
+        if fresh is not None:
+            try:
+                datetime.fromisoformat(fresh["observed_at"])
+            except ValueError:
+                yield Violation("timestamp", ("verification", "freshness", "observed_at"))
     elif schema_id == "urn:agentx:schema:capability-index:1":
         if fresh := document.get("verification", {}).get("freshness"):
             try:
@@ -266,8 +316,8 @@ def _semantic_errors(document, schema_id):
                 yield Violation("timestamp", ("verification", "freshness", "observed_at"))
     elif schema_id == "urn:agentx:schema:telemetry-event:2":
         acceptance = document.get("independent_acceptance")
-        if acceptance and acceptance["verifier_id"] == acceptance["performer_id"]:
-            yield Violation("independent_verifier", ("independent_acceptance", "verifier_id"))
+        if acceptance:
+            yield from _independent_acceptance_violations(acceptance)
         goal = document.get("goal_summary", "")
         if redact_text(goal) != goal:
             yield Violation("private_data", ("goal_summary",))

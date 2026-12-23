@@ -57,6 +57,16 @@
         "performer_id",
         "self_acceptance_blocked"
       ],
+      "allOf": [
+        {
+          "if": {"required": ["ta_verifier_id"]},
+          "then": {"required": ["ba_verifier_id", "model_family"]}
+        },
+        {
+          "if": {"required": ["ba_verifier_id"]},
+          "then": {"required": ["ta_verifier_id", "model_family"]}
+        }
+      ],
       "properties": {
         "status": {
           "enum": [
@@ -73,6 +83,20 @@
         "verifier_id": {
           "type": "string",
           "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        },
+        "ta_verifier_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        },
+        "ba_verifier_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        },
+        "model_family": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "\\S"
         },
         "performer_id": {
           "type": "string",

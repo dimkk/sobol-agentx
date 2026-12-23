@@ -327,6 +327,10 @@ def build_app(feedback_path: str | os.PathLike[str] | None = None, *, sandbox: b
             human_value=(
                 "Find valid gear upgrades with explicit coverage, exclusions and provenance."
             ),
+            kind="user_goal",
+            expected_outcome=(
+                "Returns coverage='covered', matching items, excluded counts and provenance."
+            ),
             preconditions=["The read-only GraphQL schema is attached."],
             required_inputs=["slot", "maxLevel"],
             capability_refs=["graphql_introspect", "graphql_validate", "graphql_execute"],
@@ -400,6 +404,10 @@ def build_app(feedback_path: str | os.PathLike[str] | None = None, *, sandbox: b
             human_value=(
                 "Estimate build damage for a skill with explicit assumptions and provenance."
             ),
+            kind="user_goal",
+            expected_outcome=(
+                "Returns estimatedDps, coverage='covered', assumptions[] and provenance[]."
+            ),
             preconditions=["The read-only GraphQL schema is attached."],
             required_inputs=[
                 "skillId",
@@ -467,6 +475,11 @@ def build_app(feedback_path: str | os.PathLike[str] | None = None, *, sandbox: b
             human_value=(
                 "Read a league economy price snapshot for an item when the live feed flag is on."
             ),
+            kind="user_goal",
+            expected_outcome=(
+                "Supported only when caller.feature_flags contains live_economy_feed; "
+                "returns source='bundled-demo-snapshot'."
+            ),
             preconditions=["Caller feature_flags includes live_economy_feed."],
             required_inputs=["itemId"],
             capability_refs=["economy_snapshot"],
@@ -508,6 +521,7 @@ def build_app(feedback_path: str | os.PathLike[str] | None = None, *, sandbox: b
                 "Automatically buy or sell items on a trade market (not offered by this "
                 "read-only advisor)."
             ),
+            kind="technical_operation",
             explicit_status="unsupported",
             status_reason="read_only_advisor_no_trade_execution",
             capability_refs=[],

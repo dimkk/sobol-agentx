@@ -20,8 +20,8 @@ All figures below are computed directly from [`benchmarks/s0-deterministic-resul
 |---|---:|---:|---|
 | Evidence checks passed | `5/6` | `5/6` | Both arms correctly withheld exact USD cost without accounting records |
 | Tool calls (including feedback) | `11` | `27` | Includes `6` explicit `agentx_report_feedback` calls in the AgentX arm; AgentX saved `1` call on nested GraphQL (`4` vs. `5`) |
-| Discovery response bytes | `12,841` | `60,867` | Exact JSON sum (`12,968 + 11,416 + 11,041 + 8,650 + 10,319 + 6,473`) |
-| Discovery token proxy (`ceil(bytes / 4)`) | `3,212` | `15,219` | Sum of per-task ceiling token proxies recorded in JSON |
+| Discovery response bytes | `12,841` | `64,769` | Exact JSON sum (`13,995 + 12,520 + 11,477 + 9,239 + 11,065 + 6,473`) |
+| Discovery token proxy (`ceil(bytes / 4)`) | `3,212` | `16,195` | Sum of per-task ceiling token proxies recorded in JSON |
 | Non-discovery response bytes | `2,358` | `3,012` | Token proxy: `591` vs. `755` |
 | Recovery after invalid input | `1/1` | `1/1` | Both arms share the same RFC 9457 error envelope |
 | Local feedback receipts recorded | `0/6` | `6/6` | Script explicitly invokes `agentx_report_feedback` in the AgentX arm |
@@ -37,15 +37,15 @@ Exact per-row metrics from [`benchmarks/s0-deterministic-results.json`](../../be
 | Product | View | Passed | Tool Calls | Discovery Bytes | Discovery Token Proxy | Response Bytes | Response Token Proxy | Feedback Receipt |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | `demo_game_advisor` | `baseline` | Yes | `5` | `4,412` | `1,103` | `327` | `82` | No |
-| `demo_game_advisor` | `agentx` | Yes | `4` | `12,968` | `3,242` | `436` | `109` | Yes |
+| `demo_game_advisor` | `agentx` | Yes | `4` | `13,995` | `3,499` | `436` | `109` | Yes |
 | `demo_editorial_assistant` | `baseline` | Yes | `1` | `3,101` | `776` | `506` | `127` | No |
-| `demo_editorial_assistant` | `agentx` | Yes | `4` | `11,416` | `2,854` | `615` | `154` | Yes |
+| `demo_editorial_assistant` | `agentx` | Yes | `4` | `12,520` | `3,130` | `615` | `154` | Yes |
 | `matryoshka` | `baseline` | Yes | `1` | `2,634` | `659` | `267` | `67` | No |
-| `matryoshka` | `agentx` | Yes | `4` | `11,041` | `2,761` | `376` | `94` | Yes |
+| `matryoshka` | `agentx` | Yes | `4` | `11,477` | `2,870` | `376` | `94` | Yes |
 | `shadowpacer` (quota) | `baseline` | Yes | `1` | `1,084` | `271` | `300` | `75` | No |
-| `shadowpacer` (quota) | `agentx` | Yes | `4` | `8,650` | `2,163` | `409` | `103` | Yes |
+| `shadowpacer` (quota) | `agentx` | Yes | `4` | `9,239` | `2,310` | `409` | `103` | Yes |
 | `shadowpacer` (cost) | `baseline` | No | `1` | `1,084` | `271` | `266` | `67` | No |
-| `shadowpacer` (cost) | `agentx` | No | `6` | `10,319` | `2,580` | `375` | `94` | Yes |
+| `shadowpacer` (cost) | `agentx` | No | `6` | `11,065` | `2,767` | `375` | `94` | Yes |
 | `quickstart_release_gate` | `baseline` | Yes | `2` | `526` | `132` | `692` | `173` | No |
 | `quickstart_release_gate` | `agentx` | Yes | `5` | `6,473` | `1,619` | `801` | `201` | Yes |
 <!-- END S0-AUTO-GENERATED: s0-discovery-per-task -->

@@ -411,6 +411,10 @@ def build_app(feedback_path: str | os.PathLike[str] | None = None, *, sandbox: b
             human_value=(
                 "Find catalog articles by keyword and status with explicit coverage and revisions."
             ),
+            kind="user_goal",
+            expected_outcome=(
+                "Returns matching articles with coverage='covered' and globalRevision."
+            ),
             preconditions=["Caller has catalog:read (granted by reader, editor and admin)."],
             required_inputs=["query (optional)", "status (optional)", "limit (optional)"],
             capability_refs=["catalog_search"],
@@ -453,6 +457,11 @@ def build_app(feedback_path: str | os.PathLike[str] | None = None, *, sandbox: b
             human_value=(
                 "Update an article title, summary and status through a guarded "
                 "plan/apply/verify/rollback lifecycle with idempotent apply."
+            ),
+            kind="user_goal",
+            expected_outcome=(
+                "Returns a plan_handle; apply with the handle fields is idempotent; "
+                "verify passes with verify_report.passed=true."
             ),
             preconditions=["Caller has catalog:write (editor or admin role)."],
             required_inputs=["article_id", "title", "summary", "status"],
@@ -512,6 +521,11 @@ def build_app(feedback_path: str | os.PathLike[str] | None = None, *, sandbox: b
                 "Archive catalog articles by status in one guarded, destructive, "
                 "admin-only lifecycle operation."
             ),
+            kind="user_goal",
+            expected_outcome=(
+                "Admin caller sees supported; apply archives drafts; verify passes; "
+                "rollback restores the previous catalog revision."
+            ),
             preconditions=["Caller has catalog:admin (admin role)."],
             required_inputs=["from_status", "to_status"],
             capability_refs=["bulk_archive_delete"],
@@ -558,6 +572,7 @@ def build_app(feedback_path: str | os.PathLike[str] | None = None, *, sandbox: b
                 "Automatically bid on external advertising placements (not offered by this "
                 "editorial assistant)."
             ),
+            kind="technical_operation",
             explicit_status="unsupported",
             status_reason="editorial_assistant_no_advertising_bidding",
             capability_refs=[],
