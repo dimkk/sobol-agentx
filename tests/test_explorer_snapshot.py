@@ -1,6 +1,9 @@
 import json
+import os
 import secrets
+import stat
 import threading
+import types
 from contextlib import contextmanager
 from datetime import datetime
 from http.client import HTTPConnection
@@ -253,3 +256,55 @@ def test_external_health_file_rejects_symlink(tmp_path):
             "reason": "not_regular_file",
         }
         assert str(link) not in "\n".join(strings_in(body))
+
+
+def test_external_health_file_rejects_non_finite_numbers(tmp_path):
+    path = tmp_path / "overflow_health.json"
+    for literal in ("1e400", "-1e400"):
+        path.write_text(
+            f'{{"status": "ok", "latency": {literal}}}', encoding="utf-8"
+        )
+        with running(external_health_file=str(path)) as server:
+            status, _, raw, body = request(server.server_port)
+            assert status == 200
+            assert body["external_health"] == {
+                "status": "unavailable",
+                "reason": "invalid_document",
+            }
+            assert body["health"]["status"] == "ok"
+            assert body["products_count"] == len(body["products"])
+            assert body["read_only"] is True
+            text = "\n".join(strings_in(body))
+            assert str(path) not in text
+            assert str(tmp_path) not in text
+            assert path.name not in raw.decode()
+
+
+def test_external_health_file_rejects_reparse_point(tmp_path, monkeypatch):
+    path = tmp_path / "reparse_health.json"
+    path.write_text(json.dumps({"status": "ok"}), encoding="utf-8")
+    real_lstat = os.lstat
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    target_name = os.path.normcase(os.path.abspath(str(path)))
+
+    def fake_lstat(target, *args, **kwargs):
+        info = real_lstat(target, *args, **kwargs)
+        if os.path.normcase(os.path.abspath(os.fspath(target))) == target_name:
+            return types.SimpleNamespace(
+                st_mode=stat.S_IFREG | 0o600,
+                st_file_attributes=reparse_flag,
+            )
+        return info
+
+    monkeypatch.setattr(os, "lstat", fake_lstat)
+    with running(external_health_file=str(path)) as server:
+        status, _, raw, body = request(server.server_port)
+        assert status == 200
+        assert body["external_health"] == {
+            "status": "unavailable",
+            "reason": "not_regular_file",
+        }
+        assert body["health"]["status"] == "ok"
+        assert body["read_only"] is True
+        assert path.name not in raw.decode()
+        assert str(path) not in "\n".join(strings_in(body))

@@ -5,6 +5,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -162,7 +163,11 @@ def _clean_external_health(document, extra_secrets=()):
             return [clean(item, depth + 1) for item in value]
         if isinstance(value, str):
             return redact_text(value, extra_secrets)
-        if value is None or isinstance(value, (bool, int, float)):
+        if isinstance(value, float):
+            if not math.isfinite(value):
+                raise ValueError("Unsupported external health value")
+            return value
+        if value is None or isinstance(value, (bool, int)):
             return value
         raise ValueError("Unsupported external health value")
 
