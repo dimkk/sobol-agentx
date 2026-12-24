@@ -228,7 +228,7 @@ Before running live inference, S0 ([`benchmarks/s0_harness.py`](../benchmarks/s0
 
 <!-- BEGIN S0-AUTO-GENERATED: whitepaper-s0-summary -->
 - **Outcome parity (`5/6` vs. `5/6`):** Both arms passed five of six evidence checks and correctly withheld an unverifiable exact-USD figure on the remaining task; invalid-input recovery was `1/1` in both arms because both share the same RFC 9457 error envelope.
-- **Measured wire overhead (`11 -> 27` tool calls; `12,841 -> 60,867` discovery bytes):** On deterministic scripted tasks, AgentX added call and byte overhead (`12,841 -> 60,867` discovery response bytes; `2,358 -> 3,012` non-discovery response bytes; `11 -> 27` tool calls including `6` explicit `agentx_report_feedback` calls), reducing calls only on the nested GraphQL task (`4` vs. `5` by avoiding four `graphql_introspect` probes).
+- **Measured wire overhead (`11 -> 27` tool calls; `12,841 -> 64,769` discovery bytes):** On deterministic scripted tasks, AgentX added call and byte overhead (`12,841 -> 64,769` discovery response bytes; `2,358 -> 3,012` non-discovery response bytes; `11 -> 27` tool calls including `6` explicit `agentx_report_feedback` calls), reducing calls only on the nested GraphQL task (`4` vs. `5` by avoiding four `graphql_introspect` probes).
 - **Why S0 is an overhead floor, not a value measurement:** S0 executes a deterministic script that already knows protocol conventions and input shapes with zero novice cold-start ambiguity, explicitly calls feedback 6 times, and probes pre-selector detail endpoints sequentially. S0 therefore establishes a transparent negative/overhead result for deterministic scripted calls; it **cannot** measure live verified user goal attainment.
 <!-- END S0-AUTO-GENERATED: whitepaper-s0-summary -->
 

@@ -93,6 +93,8 @@ def story(
         key,
         title,
         value,
+        kind="user_goal",
+        expected_outcome=examples[0].expected_outcome or value,
         tags=[priority],
         capability_refs=refs.split(),
         preconditions=["Use the isolated replay with a trusted caller."],

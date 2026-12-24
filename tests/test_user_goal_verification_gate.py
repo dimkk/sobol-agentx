@@ -115,7 +115,9 @@ def test_user_goal_shape(release, key, value):
 def test_legacy_and_not_run(release):
     contract = release["contract"]
     del contract["scenarios"][0]["kind"]
-    assert not validate_document(contract, SCHEMA).errors
+    errors = validate_document(contract, SCHEMA).errors
+    assert errors
+    assert any(err.field_path == "/scenarios/0" and "kind" in err.message for err in errors)
     assert not accepts_product(**release)
     contract["scenarios"][0]["kind"] = "user_goal"
     contract["verification"] = deepcopy(POSITIVE[SCHEMA]["verification"])

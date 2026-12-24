@@ -54,6 +54,8 @@ def story(app, title, human_value, steps, criteria, sample, args, checks):
             app.name,
             title,
             human_value,
+            kind="user_goal",
+            expected_outcome=human_value,
             capability_refs=[cap.name for cap in app.capabilities.all()],
             guidance=ScenarioGuidance(steps, GAP),
             acceptance_criteria=criteria,

@@ -204,6 +204,58 @@
         }
       }
     },
+    "canonicalStatus": {
+      "type": "string",
+      "enum": [
+        "PASSED",
+        "FAILED",
+        "PARTIAL",
+        "BLOCKED",
+        "UNKNOWN",
+        "NOT_RUN",
+        "NOT_PROVEN",
+        "STALE",
+        "INVALID"
+      ]
+    },
+    "subStatus": {
+      "type": ["string", "null"],
+      "enum": ["SUSPECT", "INCONCLUSIVE", null]
+    },
+    "humanChannel": {
+      "type": "string",
+      "enum": [
+        "direct_chat",
+        "telegram",
+        "publication_channel",
+        "dashboard_ui",
+        "external_mcp",
+        "customer_output",
+        "email_or_digest"
+      ]
+    },
+    "channelKind": {
+      "type": "string",
+      "enum": ["standard", "alert", "digest", "publication", "response"]
+    },
+    "freshness": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "observed_at",
+        "ttl_seconds"
+      ],
+      "properties": {
+        "observed_at": {
+          "type": "string",
+          "pattern": "^[0-9T:.-]{19,32}Z$"
+        },
+        "ttl_seconds": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
     "runtime_conformance": {
       "type": "object",
       "additionalProperties": false,
@@ -438,7 +490,9 @@
           "items": {"$ref": "#/$defs/text"},
           "description": "Optional acceptance criteria reinforcing primary user-goal attainment."
         },
-        "status": {"enum": ["NOT_RUN", "PASSED", "FAILED"]},
+        "status": {"$ref": "#/$defs/canonicalStatus"},
+        "sub_status": {"$ref": "#/$defs/subStatus"},
+        "freshness": {"$ref": "#/$defs/freshness"},
         "evidence": {
           "type": "array",
           "items": {"$ref": "#/$defs/text"}
@@ -461,14 +515,55 @@
           "items": {"$ref": "#/$defs/empiricalComparison"}
         }
       },
+      "allOf": [
+        {
+          "if": {
+            "required": ["sub_status"],
+            "properties": {"sub_status": {"const": "SUSPECT"}}
+          },
+          "then": {
+            "properties": {"status": {"const": "INVALID"}}
+          }
+        },
+        {
+          "if": {
+            "required": ["sub_status"],
+            "properties": {"sub_status": {"const": "INCONCLUSIVE"}}
+          },
+          "then": {
+            "properties": {"status": {"enum": ["NOT_PROVEN", "UNKNOWN"]}}
+          }
+        },
+        {
+          "if": {
+            "required": ["status"],
+            "properties": {"status": {"const": "PASSED"}}
+          },
+          "then": {
+            "properties": {"sub_status": {"const": null}}
+          }
+        }
+      ],
       "if": {"properties": {"status": {"const": "NOT_RUN"}}},
       "then": {"properties": {"evidence": {"maxItems": 0}}},
       "else": {
         "properties": {"evidence": {"minItems": 1}},
+        "anyOf": [
+          {"required": ["freshness"]},
+          {"required": ["runtime_conformance"]}
+        ],
         "if": {"properties": {"status": {"const": "PASSED"}}},
         "then": {
           "required": ["runtime_conformance", "scenario_attestations"],
-          "properties": {"scenario_attestations": {"minItems": 1}}
+          "properties": {
+            "scenario_attestations": {"minItems": 1},
+            "runtime_conformance": {
+              "properties": {
+                "attestation_mode": {"const": "in_memory_digest"},
+                "drift_status": {"const": "CONVERGED"}
+              }
+            }
+          }
         }
       }
     },
@@ -609,7 +704,13 @@
     "scenario": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "title", "status"],
+      "required": ["id", "title", "status", "kind"],
+      "allOf": [
+        {
+          "if": {"required": ["channel"]},
+          "then": {"properties": {"human_facing": {"const": true}}}
+        }
+      ],
       "if": {"required": ["kind"], "properties": {"kind": {"const": "user_goal"}}},
       "then": {
         "required": ["expected_outcome", "acceptance_criteria"],
@@ -624,6 +725,9 @@
       },
       "properties": {
         "kind": {"type": "string", "enum": ["user_goal", "technical_operation"]},
+        "human_facing": {"type": "boolean"},
+        "channel": {"$ref": "#/$defs/humanChannel"},
+        "channel_kind": {"$ref": "#/$defs/channelKind"},
         "id": {"$ref": "#/$defs/scenarioId"},
         "number": {"type": "string", "pattern": "^[0-9]{1,4}$"},
         "title": {"type": "string", "minLength": 1, "maxLength": 160},

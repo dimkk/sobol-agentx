@@ -824,6 +824,8 @@ def register_scenarios(app):
                 key,
                 title,
                 value,
+                kind="user_goal",
+                expected_outcome=examples[0].expected_outcome or value,
                 number=number,
                 tags=[priority],
                 preconditions=[limit],

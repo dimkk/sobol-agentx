@@ -46,6 +46,7 @@ POSITIVE: dict[str, dict] = {
             {
                 "id": "check_health",
                 "title": "Check health",
+                "kind": "technical_operation",
                 "status": "supported",
                 "callable_tools": ["query_catalog"],
             }
