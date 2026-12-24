@@ -5,6 +5,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -49,6 +50,7 @@ from .discovery import (
     factories,
     scenario_detail,
 )
+from .redact import redact_text
 from .remote import (
     DEFAULT_TOKEN_ENV,
     NATIVE,
@@ -59,6 +61,9 @@ from .remote import (
 )
 from .runner import run
 from .runtime_state import ExplorerState, utc_now
+
+SNAPSHOT_SCHEMA_VERSION = "explorer_snapshot_v1"
+MAX_EXTERNAL_HEALTH_BYTES = 256 * 1024
 
 
 def results():
@@ -93,6 +98,116 @@ def products(registry, discovery=None, degraded=()):
             row["status_note"] = status_note
         rows.append(row)
     return rows
+
+
+def _health_payload(server):
+    return {
+        "status": "ok",
+        "pid": os.getpid(),
+        "started_at_utc": server.started_at_utc,
+        "uptime_seconds": int(time.monotonic() - server.started),
+        "release_sha": server.release_sha,
+        "state_dir_enabled": server.state is not None,
+        "products_by_origin": server.origins,
+        "degraded_products": len(server.degraded),
+        "products_count": len(server.registry),
+        "token_required": not server.local_session,
+    }
+
+
+_HEALTH_SECRET_MARKERS = (
+    "token", "secret", "password", "passwd", "credential", "authorization",
+    "cookie", "apikey", "privatekey", "accesskey", "session",
+)
+_HEALTH_PATH_KEYS = frozenset({"file", "filename", "filepath", "dir", "directory", "path", "paths"})
+
+
+def _is_secret_health_key(name):
+    compact = re.sub(r"[^a-z0-9]", "", name.lower())
+    return (
+        compact == "key"
+        or compact == "auth"
+        or compact.endswith("key")
+        or any(marker in compact for marker in _HEALTH_SECRET_MARKERS)
+    )
+
+
+def _is_path_health_key(name):
+    compact = re.sub(r"[^a-z0-9]", "", name.lower())
+    return compact in _HEALTH_PATH_KEYS or compact.endswith(
+        ("path", "paths", "filepath", "filename")
+    )
+
+
+def _clean_external_health(document, extra_secrets=()):
+    budget = [0]
+
+    def clean(value, depth):
+        budget[0] += 1
+        if depth > 16 or budget[0] > 4096:
+            raise ValueError("External health document too complex")
+        if isinstance(value, dict):
+            result = {}
+            for key, item in value.items():
+                name = str(key)
+                if _is_secret_health_key(name) or _is_path_health_key(name):
+                    continue
+                safe_name = redact_text(name, extra_secrets)
+                if _is_secret_health_key(safe_name) or _is_path_health_key(safe_name):
+                    continue
+                result[safe_name] = clean(item, depth + 1)
+            return result
+        if isinstance(value, (list, tuple)):
+            if len(value) > 1024:
+                raise ValueError("External health document too complex")
+            return [clean(item, depth + 1) for item in value]
+        if isinstance(value, str):
+            return redact_text(value, extra_secrets)
+        if isinstance(value, float):
+            if not math.isfinite(value):
+                raise ValueError("Unsupported external health value")
+            return value
+        if value is None or isinstance(value, (bool, int)):
+            return value
+        raise ValueError("Unsupported external health value")
+
+    return clean(document, 0)
+
+
+def _reject_json_constant(token):
+    raise ValueError(f"Invalid JSON constant: {token}")
+
+
+def read_external_health(path):
+    if path is None:
+        return None
+    try:
+        raw = read_file_bounded(path, MAX_EXTERNAL_HEALTH_BYTES, label="External health file")
+    except ContractBundleError as exc:
+        detail = str(exc)
+        if "maximum allowed size" in detail:
+            reason = "too_large"
+        elif "symbolic links" in detail or "regular file" in detail:
+            reason = "not_regular_file"
+        else:
+            reason = "unavailable"
+        return {"status": "unavailable", "reason": reason}
+    try:
+        document = json.loads(
+            raw.decode("utf-8"), parse_constant=_reject_json_constant
+        )
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return {"status": "unavailable", "reason": "invalid_json"}
+    if not isinstance(document, dict):
+        return {"status": "unavailable", "reason": "invalid_document"}
+    raw_path = os.fspath(path)
+    extra_secrets = tuple(
+        value for value in (raw_path, os.path.abspath(raw_path)) if value
+    )
+    try:
+        return _clean_external_health(document, extra_secrets)
+    except (ValueError, RecursionError):
+        return {"status": "unavailable", "reason": "invalid_document"}
 
 
 @dataclass(frozen=True)
@@ -528,6 +643,14 @@ class Handler(BaseHTTPRequestHandler):
             del self.server.operator_sessions[sid]
             return False
 
+    def snapshot_authorized(self):
+        if self.server.local_session:
+            return True
+        supplied = self.header_token()
+        if supplied:
+            return self.valid_token(supplied, self.server.current_token())
+        return self.authenticated_cookie()
+
     def dispatch(self):
         host = self.headers.get("Host", "")
         port = self.server.server_port
@@ -547,18 +670,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(self.server.html)
         if get and path in ("/health", "/api/health"):
             with self.server.lock:
-                health = {
-                    "status": "ok",
-                    "pid": os.getpid(),
-                    "started_at_utc": self.server.started_at_utc,
-                    "uptime_seconds": int(time.monotonic() - self.server.started),
-                    "release_sha": self.server.release_sha,
-                    "state_dir_enabled": self.server.state is not None,
-                    "products_by_origin": self.server.origins,
-                    "degraded_products": len(self.server.degraded),
-                    "products_count": len(self.server.registry),
-                    "token_required": not self.server.local_session,
-                }
+                health = _health_payload(self.server)
             return self.send(health)
         if get and path == "/api/products":
             with self.server.lock:
@@ -570,6 +682,25 @@ class Handler(BaseHTTPRequestHandler):
             return self.send({
                 "token_required": not self.server.local_session,
                 "authenticated": self.server.local_session or self.authenticated_cookie(),
+            })
+        if path == "/api/snapshot":
+            if not get:
+                return self.send({"error": "Invalid method"}, 405)
+            if not self.snapshot_authorized():
+                return self.send({"error": "Valid session token required"}, 401)
+            with self.server.lock:
+                health = _health_payload(self.server)
+                rows = products(
+                    self.server.registry, self.server.discovery, self.server.degraded
+                )
+            return self.send({
+                "schema_version": SNAPSHOT_SCHEMA_VERSION,
+                "read_only": True,
+                "generated_at_utc": utc_now(),
+                "health": health,
+                "products_count": len(rows),
+                "products": rows,
+                "external_health": read_external_health(self.server.external_health_file),
             })
         if session_post:
             return self.operator_session(path.rsplit("/", 1)[1])
@@ -741,6 +872,7 @@ class _SandboxHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     state = None
     current_token = None
+    external_health_file = None
 
     def update_registry(self, key=None):
         # Serialize writers while readers keep using the last validated snapshot.
@@ -816,9 +948,20 @@ def serve(
     state_dir=None,
     token_file=None,
     release_sha=None,
+    external_health_file=None,
 ):
     if host not in {"127.0.0.1", "localhost"}:
         raise ValueError("Loopback only")
+    if external_health_file is not None:
+        if not isinstance(external_health_file, (str, os.PathLike)):
+            raise ValueError("Invalid external health file path")
+        external_health_file = os.fspath(external_health_file)
+        if (
+            not isinstance(external_health_file, str)
+            or not external_health_file.strip()
+            or "\x00" in external_health_file
+        ):
+            raise ValueError("Invalid external health file path")
     if release_sha is None:
         release_sha = os.environ.get("AGENTX_EXPLORER_RELEASE_SHA")
     if release_sha is None:
@@ -911,6 +1054,7 @@ def serve(
         "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; "
         f"connect-src 'self'; style-src 'sha256-{digest(b'style')}'; script-src 'sha256-{digest(b'script')}'"
     )
+    server.external_health_file = external_health_file
     server.discovery = {}
     server.admin_lock = threading.Lock()
     server.registry_file = registry_file
@@ -963,6 +1107,10 @@ def main(argv=None):
     )
     parser.add_argument("--state-dir", help="Private Explorer state directory (AGENTX_EXPLORER_STATE_DIR)")
     parser.add_argument("--release-sha", help="7-40 hex digits (AGENTX_EXPLORER_RELEASE_SHA)")
+    parser.add_argument(
+        "--external-health-file",
+        help="Optional read-only JSON summary included in GET /api/snapshot",
+    )
     args = parser.parse_args(argv)
     specs = parse_live_products_env(os.environ.get("AGENTX_EXPLORER_LIVE_PRODUCTS", ""))
     specs.extend(parse_live_product_arg(item) for item in args.live_product)
@@ -974,6 +1122,7 @@ def main(argv=None):
         live_products=specs,
         state_dir=args.state_dir,
         release_sha=args.release_sha,
+        external_health_file=args.external_health_file,
     ) as server:
         if server.state:
             def stop_explorer(signum, frame):
