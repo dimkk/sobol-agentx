@@ -252,10 +252,16 @@ def matching_observations(observations, goal_scope_id, required_components, *, n
     return matched
 
 
+def _normalize_actor_id(value: Any) -> str | None:
+    if isinstance(value, str):
+        return value.strip().casefold()
+    return None
+
+
 def _independent_acceptance_violations(acceptance: Mapping[str, Any]) -> list[Violation]:
     issues: list[Violation] = []
-    performer = acceptance.get("performer_id")
-    verifier = acceptance.get("verifier_id")
+    performer = _normalize_actor_id(acceptance.get("performer_id"))
+    verifier = _normalize_actor_id(acceptance.get("verifier_id"))
     if verifier is not None and performer is not None and verifier == performer:
         issues.append(
             Violation(
@@ -264,8 +270,8 @@ def _independent_acceptance_violations(acceptance: Mapping[str, Any]) -> list[Vi
                 "verifier_id must differ from performer_id.",
             )
         )
-    ta_verifier = acceptance.get("ta_verifier_id")
-    ba_verifier = acceptance.get("ba_verifier_id")
+    ta_verifier = _normalize_actor_id(acceptance.get("ta_verifier_id"))
+    ba_verifier = _normalize_actor_id(acceptance.get("ba_verifier_id"))
     if ta_verifier is not None and performer is not None and ta_verifier == performer:
         issues.append(
             Violation(

@@ -705,6 +705,12 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "title", "status", "kind"],
+      "allOf": [
+        {
+          "if": {"required": ["channel"]},
+          "then": {"properties": {"human_facing": {"const": true}}}
+        }
+      ],
       "if": {"required": ["kind"], "properties": {"kind": {"const": "user_goal"}}},
       "then": {
         "required": ["expected_outcome", "acceptance_criteria"],

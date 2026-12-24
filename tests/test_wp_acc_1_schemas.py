@@ -9,6 +9,7 @@ from jsonschema import Draft202012Validator
 
 from sobol_agentx import TelemetryEvent, load_bundled_schema, validate_document
 from sobol_agentx._validation import supported
+from sobol_agentx.schema import _independent_acceptance_violations
 from tests.test_l1_schemas import POSITIVE
 from tests.test_runtime_evidence import event as make_event
 
@@ -124,6 +125,26 @@ def test_backward_compatible_scenario_without_optional_human_fields() -> None:
     assert "human_facing" not in contract["scenarios"][0]
     assert "channel" not in contract["scenarios"][0]
     assert "channel_kind" not in contract["scenarios"][0]
+    Draft202012Validator(load_bundled_schema(CONTRACT_SCHEMA)).validate(contract)
+    assert not validate_document(contract, CONTRACT_SCHEMA).errors
+
+
+@pytest.mark.parametrize("channel", HUMAN_CHANNELS)
+def test_human_channel_rejects_human_facing_false(channel: str) -> None:
+    contract = _user_goal_contract(channel=channel, human_facing=False)
+    schema = load_bundled_schema(CONTRACT_SCHEMA)
+    draft_errors = list(Draft202012Validator(schema).iter_errors(contract))
+    assert draft_errors
+    assert any("human_facing" in list(err.absolute_path) for err in draft_errors)
+    errors = validate_document(contract, CONTRACT_SCHEMA).errors
+    assert errors
+    assert any(err.field_path == "/scenarios/0/human_facing" for err in errors)
+
+
+@pytest.mark.parametrize("channel", HUMAN_CHANNELS)
+def test_human_channel_allows_omitted_human_facing_for_compat(channel: str) -> None:
+    contract = _user_goal_contract(channel=channel)
+    del contract["scenarios"][0]["human_facing"]
     Draft202012Validator(load_bundled_schema(CONTRACT_SCHEMA)).validate(contract)
     assert not validate_document(contract, CONTRACT_SCHEMA).errors
 
@@ -295,6 +316,10 @@ def test_telemetry_dual_verifier_positive_and_legacy_compat() -> None:
         ({"ta_verifier_id": "executor-01"}, ("ta_verifier_id", "performer_id")),
         ({"ba_verifier_id": "executor-01"}, ("ba_verifier_id", "performer_id")),
         ({"verifier_id": "executor-01"}, ("verifier_id", "performer_id")),
+        ({"ta_verifier_id": "TA-01", "ba_verifier_id": "ta-01"}, ("ta_verifier_id", "ba_verifier_id")),
+        ({"ta_verifier_id": "EXEC-01", "performer_id": "exec-01"}, ("ta_verifier_id", "performer_id")),
+        ({"ba_verifier_id": "Exec-01", "performer_id": "exec-01"}, ("ba_verifier_id", "performer_id")),
+        ({"verifier_id": "EXEC-01", "performer_id": "exec-01"}, ("verifier_id", "performer_id")),
     ],
 )
 def test_telemetry_rejects_self_or_duplicate_verifier_ids(
@@ -310,19 +335,63 @@ def test_telemetry_rejects_self_or_duplicate_verifier_ids(
         TelemetryEvent.from_dict(data)
 
 
+def test_independent_acceptance_strips_and_casefolds_without_mutating_ids() -> None:
+    violations = _independent_acceptance_violations(
+        {
+            "verifier_id": " VERIFIER-01 ",
+            "ta_verifier_id": " TA-01 ",
+            "ba_verifier_id": "ta-01",
+            "performer_id": "verifier-01",
+        }
+    )
+    messages = [v.message for v in violations]
+    assert "verifier_id must differ from performer_id." in messages
+    assert "ta_verifier_id must differ from ba_verifier_id." in messages
+
+    dual = _dual_telemetry(
+        verifier_id="TA-Instance-01",
+        ta_verifier_id="TA-Instance-01",
+        ba_verifier_id="BA-Instance-02",
+        performer_id="Executor-01",
+    )
+    serialized = TelemetryEvent.from_dict(dual).to_dict()["independent_acceptance"]
+    assert serialized["ta_verifier_id"] == "TA-Instance-01"
+    assert serialized["ba_verifier_id"] == "BA-Instance-02"
+    assert serialized["performer_id"] == "Executor-01"
+
+
 @pytest.mark.parametrize(
-    "missing_key",
-    ["ta_verifier_id", "ba_verifier_id", "model_family"],
+    "missing_keys",
+    [
+        ("ta_verifier_id",),
+        ("ba_verifier_id",),
+        ("model_family",),
+        ("ta_verifier_id", "ba_verifier_id", "model_family"),
+    ],
 )
-def test_telemetry_dual_verifier_requires_pair_and_model_family(missing_key: str) -> None:
+def test_telemetry_dual_acceptor_role_requires_pair_and_model_family(
+    missing_keys: tuple[str, ...],
+) -> None:
     data = _dual_telemetry()
+    for key in missing_keys:
+        del data["independent_acceptance"][key]
+    assert not Draft202012Validator(load_bundled_schema(TELEMETRY_SCHEMA)).is_valid(data)
+    errors = validate_document(data, TELEMETRY_SCHEMA).errors
+    assert errors
+    for key in missing_keys:
+        assert any(key in err.message for err in errors)
+    with pytest.raises(ValueError):
+        TelemetryEvent.from_dict(data)
+
+
+@pytest.mark.parametrize("missing_key", ["ta_verifier_id", "ba_verifier_id", "model_family"])
+def test_telemetry_dual_fields_paired_even_without_dual_role(missing_key: str) -> None:
+    data = _dual_telemetry(verifier_role="reviewer")
     del data["independent_acceptance"][missing_key]
     assert not Draft202012Validator(load_bundled_schema(TELEMETRY_SCHEMA)).is_valid(data)
     errors = validate_document(data, TELEMETRY_SCHEMA).errors
     assert errors
     assert any(missing_key in err.message for err in errors)
-    with pytest.raises(ValueError):
-        TelemetryEvent.from_dict(data)
 
 
 def test_telemetry_rejects_blank_model_family_and_disabled_self_block() -> None:
