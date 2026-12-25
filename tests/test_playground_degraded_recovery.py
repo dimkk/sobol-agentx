@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from http.client import HTTPConnection
 
 import pytest
-
+from playground import server as server_module
 from playground.discovery import SANDBOX
 from playground.remote import NATIVE
 from playground.server import probe_degraded_native_products, serve
@@ -312,7 +312,10 @@ def test_background_probe_recovers_and_stops_cleanly(monkeypatch):
 
 
 def test_probe_interval_disabled_starts_no_thread():
-    for interval in (None, 0, -1, True, False, float("nan"), float("inf"), "5"):
+    for interval in (
+        None, 0, -1, True, False, float("nan"), float("inf"), float("-inf"),
+        10**400, "5",
+    ):
         with running(
             serve(
                 port=0,
@@ -397,11 +400,23 @@ def test_probe_cooldown_edge_values(monkeypatch):
         assert probe("5") == []
         assert len(calls) == 5
 
+        # Huge ints, infinities, and False normalize to the 60 s default.
+        for value in (10**400, float("inf"), float("-inf"), False):
+            clock[0] += 60.0
+            before = len(calls)
+            assert probe(value) == []
+            assert len(calls) == before + 1
+            clock[0] += 59.0
+            before = len(calls)
+            assert probe(value) == []
+            assert len(calls) == before
 
-def test_double_server_close_is_idempotent():
+
+def test_double_server_close_is_idempotent(tmp_path):
     server = serve(
         port=0,
         registry={"native_live": native_factory()},
+        state_dir=tmp_path / "state",
         degraded_probe_interval=0.05,
     )
     thread = server._degraded_probe_thread
@@ -421,7 +436,18 @@ def test_serve_state_init_failure_closes_socket_without_thread(tmp_path, monkeyp
     def failing_state(*args, **kwargs):
         raise RuntimeError("state init failed")
 
+    close_calls = []
+    original_close = server_module._SandboxHTTPServer.server_close
+
+    def spying_close(server):
+        close_calls.append(server)
+        original_close(server)
+
     monkeypatch.setattr("playground.server.ExplorerState", failing_state)
+    monkeypatch.setattr(
+        server_module._SandboxHTTPServer, "server_close", spying_close
+    )
+    monkeypatch.setattr(server_module._SandboxHTTPServer, "allow_reuse_address", False)
     with pytest.raises(RuntimeError, match="state init failed"):
         serve(
             port=port,
@@ -429,6 +455,8 @@ def test_serve_state_init_failure_closes_socket_without_thread(tmp_path, monkeyp
             state_dir=tmp_path / "state",
             degraded_probe_interval=0.05,
         )
+    assert len(close_calls) == 1
+    assert close_calls[0].socket.fileno() == -1
     assert not any(
         thread.name == "agentx-degraded-probe" and thread.is_alive()
         for thread in threading.enumerate()
