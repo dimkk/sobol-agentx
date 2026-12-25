@@ -9,7 +9,6 @@ from datetime import datetime
 from http.client import HTTPConnection
 
 import pytest
-
 from playground.server import MAX_EXTERNAL_HEALTH_BYTES, serve
 
 SNAPSHOT = "/api/snapshot"
