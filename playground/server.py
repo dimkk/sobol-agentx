@@ -210,8 +210,23 @@ def read_external_health(path):
         return {"status": "unavailable", "reason": "invalid_document"}
 
 
+def _normalized_probe_cooldown(cooldown_seconds):
+    if isinstance(cooldown_seconds, bool) or not isinstance(
+        cooldown_seconds, (int, float)
+    ):
+        return 60.0
+    try:
+        value = float(cooldown_seconds)
+    except OverflowError:
+        return 60.0
+    if not math.isfinite(value):
+        return 60.0
+    return max(0.0, value)
+
+
 def probe_degraded_native_products(server, *, cooldown_seconds=60.0, now_fn=time.monotonic):
     """Rediscover degraded native live products without blocking requests."""
+    cooldown_seconds = _normalized_probe_cooldown(cooldown_seconds)
     recovered = []
     now = now_fn()
     with server.lock:
@@ -1156,12 +1171,27 @@ def serve(
             raise
     server.session_token = token
     server.current_token = current_token
-    if degraded_probe_interval is not None and degraded_probe_interval > 0:
+    interval = degraded_probe_interval
+    if (
+        interval is None
+        or isinstance(interval, bool)
+        or not isinstance(interval, (int, float))
+    ):
+        probe_interval = None
+    else:
+        try:
+            probe_interval = float(interval)
+        except OverflowError:
+            probe_interval = None
+        else:
+            if not math.isfinite(probe_interval) or probe_interval <= 0:
+                probe_interval = None
+    if probe_interval is not None:
         def probe_loop():
-            while not server._degraded_probe_stop.wait(degraded_probe_interval):
+            while not server._degraded_probe_stop.wait(probe_interval):
                 try:
                     probe_degraded_native_products(
-                        server, cooldown_seconds=degraded_probe_interval
+                        server, cooldown_seconds=probe_interval * 0.9
                     )
                 except Exception:
                     pass
