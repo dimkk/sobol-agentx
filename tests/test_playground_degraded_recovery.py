@@ -1,10 +1,14 @@
 """Auto-recovery of degraded native live products on the Explorer server."""
 
 import json
+import math
+import socket
 import threading
 import time
 from contextlib import contextmanager
 from http.client import HTTPConnection
+
+import pytest
 
 from playground.discovery import SANDBOX
 from playground.remote import NATIVE
@@ -308,7 +312,7 @@ def test_background_probe_recovers_and_stops_cleanly(monkeypatch):
 
 
 def test_probe_interval_disabled_starts_no_thread():
-    for interval in (None, 0, -1):
+    for interval in (None, 0, -1, True, False, float("nan"), float("inf"), "5"):
         with running(
             serve(
                 port=0,
@@ -317,3 +321,172 @@ def test_probe_interval_disabled_starts_no_thread():
             )
         ) as server:
             assert server._degraded_probe_thread is None
+
+
+def test_background_probe_uses_jitter_tolerant_cooldown(monkeypatch):
+    seen = []
+    reached = threading.Event()
+
+    def fake_probe(server, *, cooldown_seconds=60.0, now_fn=time.monotonic):
+        seen.append(cooldown_seconds)
+        reached.set()
+        return []
+
+    monkeypatch.setattr(
+        "playground.server.probe_degraded_native_products", fake_probe
+    )
+    with running(
+        serve(
+            port=0,
+            registry={"native_live": native_factory()},
+            degraded_probe_interval=0.05,
+        )
+    ):
+        assert reached.wait(timeout=5.0)
+        assert seen and math.isclose(seen[0], 0.05 * 0.9)
+
+
+def test_probe_cooldown_edge_values(monkeypatch):
+    clock = [100.0]
+    control = {"mode": "DEGRADED_UNKNOWN", "raise": True}
+    discover, calls = fake_discover(control)
+    monkeypatch.setattr("playground.server.discover", discover)
+    with running(
+        serve(
+            port=0,
+            registry={"native_live": native_factory()},
+            degraded_probe_interval=None,
+        )
+    ) as server:
+        with server.lock:
+            server.degraded.add("native_live")
+
+        def probe(cooldown):
+            return probe_degraded_native_products(
+                server, cooldown_seconds=cooldown, now_fn=lambda: clock[0]
+            )
+
+        # NaN normalizes to the 60 s default, never "always eligible".
+        assert probe(float("nan")) == []
+        assert len(calls) == 1
+        clock[0] = 159.0
+        assert probe(float("nan")) == []
+        assert len(calls) == 1
+
+        # Bools normalize to 60 s (not 1 s).
+        clock[0] = 160.0
+        assert probe(True) == []
+        assert len(calls) == 2
+        clock[0] = 219.0
+        assert probe(True) == []
+        assert len(calls) == 2
+        clock[0] = 220.0
+        assert probe(True) == []
+        assert len(calls) == 3
+
+        # Negative values clamp to zero and still run without error.
+        clock[0] = 221.0
+        assert probe(-5.0) == []
+        assert len(calls) == 4
+
+        # Non-numeric values fall back to 60 s instead of raising.
+        clock[0] = 222.0
+        assert probe("5") == []
+        assert len(calls) == 4
+        clock[0] = 282.0
+        assert probe("5") == []
+        assert len(calls) == 5
+
+
+def test_double_server_close_is_idempotent():
+    server = serve(
+        port=0,
+        registry={"native_live": native_factory()},
+        degraded_probe_interval=0.05,
+    )
+    thread = server._degraded_probe_thread
+    assert thread is not None and thread.daemon and thread.is_alive()
+    server.server_close()
+    server.server_close()
+    assert server._degraded_probe_stop.is_set()
+    assert not thread.is_alive()
+    assert server.socket.fileno() == -1
+
+
+def test_serve_state_init_failure_closes_socket_without_thread(tmp_path, monkeypatch):
+    with socket.socket() as probe_sock:
+        probe_sock.bind(("127.0.0.1", 0))
+        port = probe_sock.getsockname()[1]
+
+    def failing_state(*args, **kwargs):
+        raise RuntimeError("state init failed")
+
+    monkeypatch.setattr("playground.server.ExplorerState", failing_state)
+    with pytest.raises(RuntimeError, match="state init failed"):
+        serve(
+            port=port,
+            registry={"native_live": native_factory()},
+            state_dir=tmp_path / "state",
+            degraded_probe_interval=0.05,
+        )
+    assert not any(
+        thread.name == "agentx-degraded-probe" and thread.is_alive()
+        for thread in threading.enumerate()
+    )
+    with socket.socket() as rebound:
+        rebound.bind(("127.0.0.1", port))
+
+
+def test_registry_reload_replace_race_clears_inflight_probe(tmp_path, monkeypatch):
+    registry = tmp_path / "registry.json"
+
+    def write_registry(url):
+        registry.write_text(
+            json.dumps([{"type": "live", "id": "live_reg", "url": url}]),
+            encoding="utf-8",
+        )
+
+    write_registry("http://127.0.0.1:9")
+    control = {"mode": "LIVE_NATIVE_AGENTX"}
+    discover, _ = fake_discover(control)
+    monkeypatch.setattr("playground.server.discover", discover)
+    with serve(
+        port=0,
+        registry={},
+        registry_file=str(registry),
+        degraded_probe_interval=None,
+    ) as server:
+        old_factory = server.registry["live_reg"]
+        old_gate = server.product_locks["live_reg"]
+        with server.lock:
+            server.degraded.add("live_reg")
+        reload_outcome = {}
+        reload_thread = threading.Thread(
+            target=lambda: reload_outcome.update(result=server.update_registry()),
+            daemon=True,
+        )
+
+        def reload_mid_probe():
+            write_registry("http://127.0.0.1:10")
+            reload_thread.start()
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline and not server.admin_lock.locked():
+                time.sleep(0.005)
+            assert server.admin_lock.locked()
+            # Reload is in flight yet blocked on the probe's product gate.
+            assert server.registry["live_reg"] is old_factory
+            assert server.product_locks["live_reg"] is old_gate
+
+        control["on_agentx"] = reload_mid_probe
+        try:
+            assert probe_degraded_native_products(server) == ["live_reg"]
+        finally:
+            reload_thread.join(timeout=5.0)
+        assert not reload_thread.is_alive()
+        assert reload_outcome["result"][1] == 200
+        assert server.registry["live_reg"] is not old_factory
+        assert server.registry["live_reg"].registration.url == "http://127.0.0.1:10"
+        assert server.product_locks["live_reg"] is not old_gate
+        assert "live_reg" not in server.discovery
+        assert "live_reg" not in server.degraded
+        assert "live_reg" not in server._degraded_probe_at

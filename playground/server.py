@@ -212,6 +212,13 @@ def read_external_health(path):
 
 def probe_degraded_native_products(server, *, cooldown_seconds=60.0, now_fn=time.monotonic):
     """Rediscover degraded native live products without blocking requests."""
+    if (
+        isinstance(cooldown_seconds, bool)
+        or not isinstance(cooldown_seconds, (int, float))
+        or not math.isfinite(cooldown_seconds)
+    ):
+        cooldown_seconds = 60.0
+    cooldown_seconds = max(0.0, float(cooldown_seconds))
     recovered = []
     now = now_fn()
     with server.lock:
@@ -1156,12 +1163,23 @@ def serve(
             raise
     server.session_token = token
     server.current_token = current_token
-    if degraded_probe_interval is not None and degraded_probe_interval > 0:
+    probe_interval = degraded_probe_interval
+    if (
+        probe_interval is None
+        or isinstance(probe_interval, bool)
+        or not isinstance(probe_interval, (int, float))
+        or not math.isfinite(probe_interval)
+        or probe_interval <= 0
+    ):
+        probe_interval = None
+    else:
+        probe_interval = float(probe_interval)
+    if probe_interval is not None:
         def probe_loop():
-            while not server._degraded_probe_stop.wait(degraded_probe_interval):
+            while not server._degraded_probe_stop.wait(probe_interval):
                 try:
                     probe_degraded_native_products(
-                        server, cooldown_seconds=degraded_probe_interval
+                        server, cooldown_seconds=probe_interval * 0.9
                     )
                 except Exception:
                     pass
