@@ -1,0 +1,319 @@
+"""Auto-recovery of degraded native live products on the Explorer server."""
+
+import json
+import threading
+import time
+from contextlib import contextmanager
+from http.client import HTTPConnection
+
+from playground.discovery import SANDBOX
+from playground.remote import NATIVE
+from playground.server import probe_degraded_native_products, serve
+
+
+@contextmanager
+def running(server):
+    with server:
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+        thread.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+
+
+def request(server, path, body=None, status=200):
+    conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+    headers = {"Content-Type": "application/json"}
+    if body is not None:
+        headers["X-AgentX-Token"] = server.session_token
+    try:
+        conn.request(
+            "GET" if body is None else "POST",
+            path,
+            None if body is None else json.dumps(body),
+            headers,
+        )
+        response = conn.getresponse()
+        assert response.status == status
+        return json.loads(response.read())
+    finally:
+        conn.close()
+
+
+class Factory:
+    def __init__(self, mode):
+        self.backend_mode = mode
+
+    def __call__(self):
+        return object()
+
+
+def native_factory():
+    return Factory(NATIVE)
+
+
+def sandbox_factory():
+    return Factory(SANDBOX)
+
+
+def fake_discover(control):
+    calls = []
+
+    def discover(app, view="agentx", *, native_spec=None):
+        calls.append(view)
+        if control.get("on_agentx") is not None and view == "agentx":
+            control["on_agentx"]()
+        if control.get("raise"):
+            raise RuntimeError("backend offline")
+        mode = control.get("mode", "LIVE_NATIVE_AGENTX")
+        if view == "baseline":
+            return {"view": "baseline", "mode": mode}
+        return {"view": "agentx", "mode": mode, "tools": []}
+
+    return discover, calls
+
+
+def health(server):
+    return request(server, "/api/health")["degraded_products"]
+
+
+def test_degraded_native_recovers_through_probe(tmp_path, monkeypatch):
+    control = {"mode": "DEGRADED_UNKNOWN"}
+    discover, calls = fake_discover(control)
+    monkeypatch.setattr("playground.server.discover", discover)
+    state = tmp_path / "state"
+    with running(
+        serve(
+            port=0,
+            registry={"native_live": native_factory()},
+            state_dir=state,
+            degraded_probe_interval=None,
+        )
+    ) as server:
+        # Healthy server: zero probe work.
+        assert probe_degraded_native_products(server) == []
+        assert calls == []
+
+        payload = request(server, "/api/products/native_live/discover")
+        assert payload["agentx"]["mode"] == "DEGRADED_UNKNOWN"
+        assert health(server) == 1
+        row = request(server, "/api/products")[0]
+        assert row["registration_mode"] == NATIVE
+        assert row["effective_mode"] == "DEGRADED_UNKNOWN"
+
+        control["mode"] = "LIVE_NATIVE_AGENTX"
+        calls.clear()
+        assert probe_degraded_native_products(server) == ["native_live"]
+        assert calls == ["agentx", "baseline"]
+        assert health(server) == 0
+        row = request(server, "/api/products")[0]
+        assert row["effective_mode"] == "LIVE_NATIVE_AGENTX"
+        assert row["last_discovery_mode"] == "LIVE_NATIVE_AGENTX"
+        assert server.discovery["native_live"]["agentx"]["mode"] == "LIVE_NATIVE_AGENTX"
+        assert "native_live" not in server.degraded
+        assert "native_live" not in server._degraded_probe_at
+    events = [
+        json.loads(line)
+        for line in (state / "logs/explorer.jsonl").read_text().splitlines()
+    ]
+    assert any(
+        row["event"] == "discovery_recovered" and row.get("product") == "native_live"
+        for row in events
+    )
+
+
+def test_probe_cooldown_and_failures(monkeypatch):
+    clock = [100.0]
+    control = {"mode": "DEGRADED_UNKNOWN", "raise": True}
+    discover, calls = fake_discover(control)
+    monkeypatch.setattr("playground.server.discover", discover)
+    with running(
+        serve(
+            port=0,
+            registry={"native_live": native_factory()},
+            degraded_probe_interval=None,
+        )
+    ) as server:
+        with server.lock:
+            server.degraded.add("native_live")
+        assert probe_degraded_native_products(
+            server, cooldown_seconds=60.0, now_fn=lambda: clock[0]
+        ) == []
+        assert len(calls) == 1 and "native_live" in server.degraded
+        assert server._degraded_probe_at["native_live"] == 100.0
+
+        clock[0] = 159.0
+        assert probe_degraded_native_products(
+            server, cooldown_seconds=60.0, now_fn=lambda: clock[0]
+        ) == []
+        assert len(calls) == 1
+
+        clock[0] = 160.0
+        control["raise"] = False
+        assert probe_degraded_native_products(
+            server, cooldown_seconds=60.0, now_fn=lambda: clock[0]
+        ) == []
+        assert len(calls) == 3 and "native_live" in server.degraded
+        assert server._degraded_probe_at["native_live"] == 160.0
+
+        clock[0] = 220.0
+        control["mode"] = "LIVE_NATIVE_AGENTX"
+        assert probe_degraded_native_products(
+            server, cooldown_seconds=60.0, now_fn=lambda: clock[0]
+        ) == ["native_live"]
+        assert health(server) == 0
+
+
+def test_probe_skips_non_native_products(monkeypatch):
+    control = {"mode": "LIVE_NATIVE_AGENTX"}
+    discover, calls = fake_discover(control)
+    monkeypatch.setattr("playground.server.discover", discover)
+    with running(
+        serve(
+            port=0,
+            registry={"sandbox_product": sandbox_factory()},
+            degraded_probe_interval=None,
+        )
+    ) as server:
+        with server.lock:
+            server.degraded.add("sandbox_product")
+        assert probe_degraded_native_products(server) == []
+        assert calls == []
+        assert "sandbox_product" in server.degraded
+        assert health(server) == 1
+
+
+def test_probe_skips_locked_product_without_blocking(monkeypatch):
+    control = {"mode": "LIVE_NATIVE_AGENTX"}
+    discover, calls = fake_discover(control)
+    monkeypatch.setattr("playground.server.discover", discover)
+    with running(
+        serve(
+            port=0,
+            registry={"native_live": native_factory()},
+            degraded_probe_interval=None,
+        )
+    ) as server:
+        with server.lock:
+            server.degraded.add("native_live")
+        gate = server.product_locks["native_live"]
+        with gate:
+            assert probe_degraded_native_products(server) == []
+        assert calls == []
+        assert "native_live" not in server._degraded_probe_at
+        assert "native_live" in server.degraded
+        assert probe_degraded_native_products(server) == ["native_live"]
+        assert calls == ["agentx", "baseline"]
+
+
+def test_probe_does_not_reinsert_offboarded_product(monkeypatch):
+    control = {"mode": "LIVE_NATIVE_AGENTX"}
+    discover, _ = fake_discover(control)
+    with running(
+        serve(
+            port=0,
+            registry={"native_live": native_factory()},
+            degraded_probe_interval=None,
+        )
+    ) as server:
+        with server.lock:
+            server.degraded.add("native_live")
+
+        def offboard_mid_probe():
+            with server.lock:
+                server.discovery.pop("native_live", None)
+                server.degraded.discard("native_live")
+                server.product_locks.pop("native_live", None)
+                server.registry.pop("native_live", None)
+
+        control["on_agentx"] = offboard_mid_probe
+        monkeypatch.setattr("playground.server.discover", discover)
+        assert probe_degraded_native_products(server) == []
+        assert "native_live" not in server.discovery
+        assert "native_live" not in server.degraded
+        assert "native_live" not in server.registry
+
+
+def test_offboard_clears_probe_state(tmp_path, monkeypatch):
+    control = {"mode": "DEGRADED_UNKNOWN"}
+    discover, calls = fake_discover(control)
+    monkeypatch.setattr("playground.server.discover", discover)
+    registry = tmp_path / "registry.json"
+    registry.write_text(
+        json.dumps(
+            [{"type": "live", "id": "live_reg", "url": "http://127.0.0.1:9"}]
+        ),
+        encoding="utf-8",
+    )
+    with running(
+        serve(
+            port=0,
+            registry={},
+            registry_file=str(registry),
+            degraded_probe_interval=None,
+        )
+    ) as server:
+        assert request(server, "/api/products/live_reg/discover")["agentx"]["mode"] == (
+            "DEGRADED_UNKNOWN"
+        )
+        assert health(server) == 1
+        clock = [10.0]
+        assert probe_degraded_native_products(
+            server, cooldown_seconds=60.0, now_fn=lambda: clock[0]
+        ) == []
+        assert "live_reg" in server._degraded_probe_at
+        result = request(server, "/api/products/live_reg/offboard", {})
+        assert result == {"offboarded": ["live_reg"], "products_count": 0}
+        assert "live_reg" not in server.discovery
+        assert "live_reg" not in server.degraded
+        assert "live_reg" not in server._degraded_probe_at
+        calls.clear()
+        clock[0] = 1000.0
+        assert probe_degraded_native_products(
+            server, cooldown_seconds=60.0, now_fn=lambda: clock[0]
+        ) == []
+        assert calls == []
+        assert health(server) == 0
+
+
+def test_background_probe_recovers_and_stops_cleanly(monkeypatch):
+    control = {"mode": "DEGRADED_UNKNOWN"}
+    discover, _ = fake_discover(control)
+    monkeypatch.setattr("playground.server.discover", discover)
+    with running(
+        serve(
+            port=0,
+            registry={"native_live": native_factory()},
+            degraded_probe_interval=0.05,
+        )
+    ) as server:
+        thread = server._degraded_probe_thread
+        assert thread is not None and thread.daemon and thread.is_alive()
+        assert request(server, "/api/products/native_live/discover")["agentx"]["mode"] == (
+            "DEGRADED_UNKNOWN"
+        )
+        assert health(server) == 1
+        control["mode"] = "LIVE_NATIVE_AGENTX"
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and health(server) != 0:
+            time.sleep(0.02)
+        assert health(server) == 0
+        row = request(server, "/api/products")[0]
+        assert row["effective_mode"] == "LIVE_NATIVE_AGENTX"
+        assert thread.is_alive()
+    assert server._degraded_probe_stop.is_set()
+    assert not thread.is_alive()
+
+
+def test_probe_interval_disabled_starts_no_thread():
+    for interval in (None, 0, -1):
+        with running(
+            serve(
+                port=0,
+                registry={"native_live": native_factory()},
+                degraded_probe_interval=interval,
+            )
+        ) as server:
+            assert server._degraded_probe_thread is None

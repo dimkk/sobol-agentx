@@ -210,6 +210,59 @@ def read_external_health(path):
         return {"status": "unavailable", "reason": "invalid_document"}
 
 
+def probe_degraded_native_products(server, *, cooldown_seconds=60.0, now_fn=time.monotonic):
+    """Rediscover degraded native live products without blocking requests."""
+    recovered = []
+    now = now_fn()
+    with server.lock:
+        eligible = []
+        for key in list(server.degraded):
+            factory = server.registry.get(key)
+            if getattr(factory, "backend_mode", None) != NATIVE:
+                continue
+            last = server._degraded_probe_at.get(key, float("-inf"))
+            if now - last < cooldown_seconds:
+                continue
+            gate = server.product_locks.get(key)
+            if gate is not None:
+                eligible.append((key, factory, gate))
+    for key, factory, gate in eligible:
+        if not gate.acquire(blocking=False):
+            continue
+        try:
+            with server.lock:
+                if server.product_locks.get(key) is not gate or key not in server.degraded:
+                    continue
+                server._degraded_probe_at[key] = now_fn()
+            try:
+                app = factory()
+                agentx = discover(app)
+                views = {
+                    "agentx": agentx,
+                    "baseline": discover(app, "baseline", native_spec=agentx),
+                }
+            except Exception:
+                continue
+            degraded = agentx.get("mode") == "DEGRADED_UNKNOWN"
+            recovered_now = False
+            with server.lock:
+                if server.product_locks.get(key) is not gate:
+                    continue
+                server.discovery[key] = views
+                if degraded:
+                    server.degraded.add(key)
+                else:
+                    server.degraded.discard(key)
+                    server._degraded_probe_at.pop(key, None)
+                    recovered.append(key)
+                    recovered_now = True
+            if recovered_now and server.state:
+                server.state.event("discovery_recovered", key)
+        finally:
+            gate.release()
+    return recovered
+
+
 @dataclass(frozen=True)
 class LiveProductSpec:
     id: str
@@ -806,6 +859,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.server.degraded.add(key)
                 else:
                     self.server.degraded.discard(key)
+                    self.server._degraded_probe_at.pop(key, None)
             if degraded and self.server.state:
                 self.server.state.event("discovery_degraded", key)
             return views
@@ -873,6 +927,9 @@ class _SandboxHTTPServer(ThreadingHTTPServer):
     state = None
     current_token = None
     external_health_file = None
+    _degraded_probe_at: dict
+    _degraded_probe_stop: threading.Event
+    _degraded_probe_thread: threading.Thread | None
 
     def update_registry(self, key=None):
         # Serialize writers while readers keep using the last validated snapshot.
@@ -914,6 +971,7 @@ class _SandboxHTTPServer(ThreadingHTTPServer):
                     for name in changed:
                         self.discovery.pop(name, None)
                         self.degraded.discard(name)
+                        self._degraded_probe_at.pop(name, None)
                         del self.product_locks[name]
                         for _, store in self.sessions.values():
                             store.pop(name, None)
@@ -930,6 +988,16 @@ class _SandboxHTTPServer(ThreadingHTTPServer):
             return {"offboarded": removed, "products_count": len(rows)}, 200
 
     def server_close(self):
+        stop = getattr(self, "_degraded_probe_stop", None)
+        thread = getattr(self, "_degraded_probe_thread", None)
+        if stop is not None:
+            stop.set()
+        if (
+            thread is not None
+            and thread is not threading.current_thread()
+            and thread.is_alive()
+        ):
+            thread.join(timeout=2.0)
         try:
             super().server_close()
         finally:
@@ -949,6 +1017,7 @@ def serve(
     token_file=None,
     release_sha=None,
     external_health_file=None,
+    degraded_probe_interval=60.0,
 ):
     if host not in {"127.0.0.1", "localhost"}:
         raise ValueError("Loopback only")
@@ -1069,6 +1138,9 @@ def serve(
     server.started = time.monotonic()
     server.started_at_utc = utc_now()
     server.degraded = set()
+    server._degraded_probe_at = {}
+    server._degraded_probe_stop = threading.Event()
+    server._degraded_probe_thread = None
     rows = products(registry)
     server.origins = Counter(row["origin"] for row in rows)
     if state_dir is not None:
@@ -1084,6 +1156,21 @@ def serve(
             raise
     server.session_token = token
     server.current_token = current_token
+    if degraded_probe_interval is not None and degraded_probe_interval > 0:
+        def probe_loop():
+            while not server._degraded_probe_stop.wait(degraded_probe_interval):
+                try:
+                    probe_degraded_native_products(
+                        server, cooldown_seconds=degraded_probe_interval
+                    )
+                except Exception:
+                    pass
+
+        thread = threading.Thread(
+            target=probe_loop, name="agentx-degraded-probe", daemon=True
+        )
+        server._degraded_probe_thread = thread
+        thread.start()
     return server
 
 
