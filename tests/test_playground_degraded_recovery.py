@@ -707,3 +707,205 @@ def test_cold_start_probe_handles_malformed_discovery_and_invalid_timeout(monkey
     ) as server:
         assert health(server) == 1
         assert "native_live" in server.degraded
+
+
+def test_cold_probe_shared_wall_clock_deadline(tmp_path, monkeypatch):
+    # Case 1: Real hung HTTP upstreams share a single cold-start wall-clock budget.
+    release = threading.Event()
+    hit_paths = []
+    hit_lock = threading.Lock()
+
+    class SlowHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            with hit_lock:
+                hit_paths.append(self.path)
+            release.wait(timeout=3.0)
+
+        do_GET = do_POST
+
+    timeout = 0.35
+    monkeypatch.setenv("COLD_START_DEADLINE_TOKEN", secrets.token_hex(16))
+    with running(ThreadingHTTPServer(("127.0.0.1", 0), SlowHandler)) as slow:
+        slow_url = f"http://127.0.0.1:{slow.server_port}"
+        started = time.monotonic()
+        try:
+            with running(
+                serve(
+                    port=0,
+                    registry={},
+                    live_products=[
+                        LiveProductSpec(
+                            id="slow_a",
+                            url=slow_url,
+                            token_env="COLD_START_DEADLINE_TOKEN",
+                            route_prefix="/a/v1/agentx/",
+                        ),
+                        LiveProductSpec(
+                            id="slow_b",
+                            url=slow_url,
+                            token_env="COLD_START_DEADLINE_TOKEN",
+                            route_prefix="/b/v1/agentx/",
+                        ),
+                    ],
+                    state_dir=tmp_path / "http_state",
+                    degraded_probe_interval=None,
+                    initial_probe_timeout=timeout,
+                )
+            ) as server:
+                elapsed = time.monotonic() - started
+                assert elapsed < 2 * timeout
+                assert hit_paths and hit_paths[0].startswith("/a/v1/agentx/")
+                assert request(server, "/health")["degraded_products"] == 2
+                assert "slow_a" in server.degraded
+                assert "slow_b" in server.degraded
+                assert "slow_a" not in server.discovery
+                assert "slow_b" not in server.discovery
+        finally:
+            release.set()
+
+    # Case 2: Once remaining budget <= 0, subsequent products are not probed at all
+    # and are deterministically marked degraded with discovery_error.
+    probed = []
+
+    class NamedFactory:
+        backend_mode = NATIVE
+
+        def __init__(self, name):
+            self.name = name
+
+        def __call__(self):
+            return self.name
+
+    def slow_discover(app, view="agentx", *, native_spec=None):
+        probed.append((app, view))
+        time.sleep(0.25)
+        raise TimeoutError("upstream hung")
+
+    monkeypatch.setattr("playground.server.discover", slow_discover)
+    state = tmp_path / "det_state"
+    with running(
+        serve(
+            port=0,
+            registry={
+                "first_live": NamedFactory("first_live"),
+                "second_live": NamedFactory("second_live"),
+            },
+            state_dir=state,
+            degraded_probe_interval=None,
+            initial_probe_timeout=0.15,
+        )
+    ) as server:
+        assert probed == [("first_live", "agentx")]
+        assert request(server, "/health")["degraded_products"] == 2
+        assert "first_live" in server.degraded
+        assert "second_live" in server.degraded
+        assert "first_live" not in server.discovery
+        assert "second_live" not in server.discovery
+    events = [
+        json.loads(line)
+        for line in (state / "logs/explorer.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    error_products = {row.get("product") for row in events if row["event"] == "discovery_error"}
+    assert {"first_live", "second_live"} <= error_products
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "bad",
+        None,
+        {},
+        {"mode": 123},
+        {"mode": None},
+        {"mode": "DEGRADED_TIMEOUT"},
+        {"mode": "DEGRADED_UNKNOWN"},
+        {"agentx": "bad"},
+    ],
+)
+def test_probe_handles_malformed_agentx_and_non_string_mode(monkeypatch, payload):
+    def bad_discover(app, view="agentx", *, native_spec=None):
+        if view == "baseline":
+            return {"view": "baseline", "mode": "DEGRADED_UNKNOWN"}
+        return payload
+
+    monkeypatch.setattr("playground.server.discover", bad_discover)
+    with running(
+        serve(
+            port=0,
+            registry={"native_live": native_factory()},
+            degraded_probe_interval=None,
+        )
+    ) as server:
+        assert health(server) == 1
+        assert "native_live" in server.degraded
+        if not isinstance(payload, dict):
+            assert "native_live" not in server.discovery
+        row = request(server, "/api/products")[0]
+        assert row["effective_mode"] == "DEGRADED_UNKNOWN"
+
+        assert probe_degraded_native_products(server, cooldown_seconds=0.0) == []
+        assert health(server) == 1
+        assert "native_live" in server.degraded
+        if not isinstance(payload, dict):
+            assert "native_live" not in server.discovery
+        row = request(server, "/api/products")[0]
+        assert row["effective_mode"] == "DEGRADED_UNKNOWN"
+
+    # Recovery still succeeds once a valid live response returns.
+    control = {"mode": "LIVE_NATIVE_AGENTX"}
+    discover, calls = fake_discover(control)
+    monkeypatch.setattr("playground.server.discover", discover)
+    with running(
+        serve(
+            port=0,
+            registry={"native_live": native_factory()},
+            degraded_probe_interval=None,
+            initial_probe=False,
+        )
+    ) as server:
+        with server.lock:
+            server.degraded.add("native_live")
+        assert probe_degraded_native_products(server, cooldown_seconds=0.0) == ["native_live"]
+        assert calls == ["agentx", "baseline"]
+        assert health(server) == 0
+
+
+@pytest.mark.parametrize("exc_factory", [lambda: RuntimeError("probe boom"), KeyboardInterrupt])
+def test_serve_initial_probe_base_exception_closes_socket(tmp_path, monkeypatch, exc_factory):
+    with socket.socket() as probe_sock:
+        probe_sock.bind(("127.0.0.1", 0))
+        port = probe_sock.getsockname()[1]
+
+    def failing_probe(*args, **kwargs):
+        raise exc_factory()
+
+    close_calls = []
+    original_close = server_module._SandboxHTTPServer.server_close
+
+    def spying_close(server):
+        close_calls.append(server)
+        original_close(server)
+
+    monkeypatch.setattr("playground.server.initial_probe_native_products", failing_probe)
+    monkeypatch.setattr(
+        server_module._SandboxHTTPServer, "server_close", spying_close
+    )
+    monkeypatch.setattr(server_module._SandboxHTTPServer, "allow_reuse_address", False)
+    with pytest.raises((RuntimeError, KeyboardInterrupt)):
+        serve(
+            port=port,
+            registry={"native_live": native_factory()},
+            state_dir=tmp_path / "state",
+            degraded_probe_interval=0.05,
+        )
+    assert len(close_calls) == 1
+    assert close_calls[0].socket.fileno() == -1
+    assert not any(
+        thread.name == "agentx-degraded-probe" and thread.is_alive()
+        for thread in threading.enumerate()
+    )
+    with socket.socket() as rebound:
+        rebound.bind(("127.0.0.1", port))
