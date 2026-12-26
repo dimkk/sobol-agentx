@@ -82,9 +82,14 @@ def products(registry, discovery=None, degraded=()):
         origin = getattr(product, "origin", None)
         if not isinstance(origin, str) or not origin:
             origin = ORIGIN_BUILTIN_LIVE if mode == NATIVE else ORIGIN_BUILTIN_SANDBOX
-        last_mode = discovery.get(key, {}).get("agentx", {}).get("mode")
+        entry = discovery.get(key)
+        agentx = entry.get("agentx") if isinstance(entry, dict) else None
+        last_mode = agentx.get("mode") if isinstance(agentx, dict) else None
         effective_mode = (
-            "DEGRADED_UNKNOWN" if key in degraded or last_mode == "DEGRADED_UNKNOWN" else mode
+            "DEGRADED_UNKNOWN"
+            if key in degraded
+            or (isinstance(entry, dict) and "agentx" in entry and _is_degraded_discovery(agentx))
+            else mode
         )
         row = {
             "id": key,
@@ -960,9 +965,13 @@ class Handler(BaseHTTPRequestHandler):
                 if self.server.state:
                     self.server.state.event("discovery_error", key)
                 raise
-            degraded = agentx.get("mode") == "DEGRADED_UNKNOWN"
+            agentx = views.get("agentx")
+            degraded = _is_degraded_discovery(agentx)
             with self.server.lock:
-                self.server.discovery[key] = views
+                if isinstance(agentx, dict):
+                    self.server.discovery[key] = views
+                else:
+                    self.server.discovery.pop(key, None)
                 if degraded:
                     self.server.degraded.add(key)
                 else:

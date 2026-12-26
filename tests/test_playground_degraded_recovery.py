@@ -909,3 +909,97 @@ def test_serve_initial_probe_base_exception_closes_socket(tmp_path, monkeypatch,
     )
     with socket.socket() as rebound:
         rebound.bind(("127.0.0.1", port))
+
+
+def test_ondemand_discover_uses_degraded_helper(tmp_path, monkeypatch):
+    current = {"agentx": {"view": "agentx", "mode": "LIVE_NATIVE_AGENTX", "tools": []}}
+
+    def stub_discover(app, view="agentx", *, native_spec=None):
+        if view == "baseline":
+            return {"view": "baseline", "mode": "LIVE_NATIVE_AGENTX"}
+        return current["agentx"]
+
+    monkeypatch.setattr("playground.server.discover", stub_discover)
+    state = tmp_path / "state"
+    with running(
+        serve(
+            port=0,
+            registry={"native_live": native_factory()},
+            state_dir=state,
+            degraded_probe_interval=None,
+            initial_probe=False,
+        )
+    ) as server:
+        degraded_cases = [
+            ("DEGRADED_UNKNOWN", {"view": "agentx", "mode": "DEGRADED_UNKNOWN", "tools": []}),
+            ("DEGRADED_TIMEOUT", {"view": "agentx", "mode": "DEGRADED_TIMEOUT", "tools": []}),
+            ("DEGRADED_PARTIAL", {"view": "agentx", "mode": "DEGRADED_PARTIAL", "tools": []}),
+            ("non_dict", "bad"),
+            ("non_string_mode", {"view": "agentx", "mode": 123, "tools": []}),
+        ]
+        for label, agentx_payload in degraded_cases:
+            # Start from healthy state so each case proves /discover marks it degraded.
+            current["agentx"] = {"view": "agentx", "mode": "LIVE_NATIVE_AGENTX", "tools": []}
+            with server.lock:
+                server._degraded_probe_at["native_live"] = 1.0
+            assert request(server, "/api/products/native_live/discover")["agentx"]["mode"] == (
+                "LIVE_NATIVE_AGENTX"
+            )
+            assert "native_live" not in server.degraded
+            assert "native_live" not in server._degraded_probe_at
+            assert request(server, "/health")["degraded_products"] == 0
+
+            current["agentx"] = agentx_payload
+            resp = request(server, "/api/products/native_live/discover", status=200)
+            assert resp["agentx"] == agentx_payload
+            assert "native_live" in server.degraded, label
+            assert request(server, "/health")["degraded_products"] >= 1, label
+            row = request(server, "/api/products")[0]
+            assert row["effective_mode"] == "DEGRADED_UNKNOWN", label
+            if isinstance(agentx_payload, dict):
+                assert row["last_discovery_mode"] == agentx_payload["mode"], label
+            else:
+                assert "native_live" not in server.discovery, label
+                assert row["last_discovery_mode"] is None, label
+
+        # Healthy LIVE_NATIVE_AGENTX response clears degraded state and /health counter.
+        with server.lock:
+            server._degraded_probe_at["native_live"] = 2.0
+        current["agentx"] = {"view": "agentx", "mode": "LIVE_NATIVE_AGENTX", "tools": []}
+        resp = request(server, "/api/products/native_live/discover", status=200)
+        assert resp["agentx"]["mode"] == "LIVE_NATIVE_AGENTX"
+        assert "native_live" not in server.degraded
+        assert "native_live" not in server._degraded_probe_at
+        assert request(server, "/health")["degraded_products"] == 0
+        row = request(server, "/api/products")[0]
+        assert row["effective_mode"] == "LIVE_NATIVE_AGENTX"
+        assert row["last_discovery_mode"] == "LIVE_NATIVE_AGENTX"
+
+        # Sibling products() check aligns with _is_degraded_discovery even without degraded set.
+        for discovery_entry, expected_last in [
+            ({"agentx": "bad"}, None),
+            ({"agentx": {"mode": 123}}, 123),
+            ({"agentx": {"mode": "DEGRADED_TIMEOUT"}}, "DEGRADED_TIMEOUT"),
+            ({"agentx": {"mode": "DEGRADED_UNKNOWN"}}, "DEGRADED_UNKNOWN"),
+        ]:
+            row = server_module.products(
+                server.registry, discovery={"native_live": discovery_entry}, degraded=set()
+            )[0]
+            assert row["mode"] == row["effective_mode"] == "DEGRADED_UNKNOWN"
+            assert row["last_discovery_mode"] == expected_last
+
+        # Undiscovered product remains at registration mode when not degraded.
+        row = server_module.products(server.registry, discovery={}, degraded=set())[0]
+        assert row["mode"] == row["effective_mode"] == NATIVE
+        assert row["last_discovery_mode"] is None
+
+    events = [
+        json.loads(line)
+        for line in (state / "logs/explorer.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    degraded_events = [
+        row
+        for row in events
+        if row["event"] == "discovery_degraded" and row.get("product") == "native_live"
+    ]
+    assert len(degraded_events) == 5
