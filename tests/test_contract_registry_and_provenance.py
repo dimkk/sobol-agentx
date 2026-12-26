@@ -205,7 +205,9 @@ def test_registry_file_products_and_discover(tmp_path):
         assert listed["matryoshka_core"]["mode"] == "CONTROL_READ_ONLY"
         assert listed["advisor"]["mode"] == "CONTRACT_SNAPSHOT"
         assert listed["advisor"]["status_note"] == "draft/OFF"
-        assert listed["shadowpacer_live"]["mode"] == NATIVE
+        assert listed["shadowpacer_live"]["registration_mode"] == NATIVE
+        assert listed["shadowpacer_live"]["mode"] == "DEGRADED_UNKNOWN"
+        assert listed["shadowpacer_live"]["effective_mode"] == "DEGRADED_UNKNOWN"
         assert listed["shadowpacer_live"]["name"] == "Shadow Pacer (Live)"
 
         for product_id, provenance in (

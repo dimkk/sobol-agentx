@@ -11,6 +11,8 @@ import json
 import os
 import re
 import stat
+from contextlib import contextmanager
+from contextvars import ContextVar
 from http.client import HTTPException
 from urllib.parse import quote
 
@@ -49,6 +51,17 @@ class TokenFileError(BackendUnavailable):
 _MAX_TOKEN_BYTES = 4096
 _TOKEN_FORMAT = re.compile(r"[!-~]{1,4096}")
 _FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+_REQUEST_TIMEOUT: ContextVar[float | None] = ContextVar("agentx_request_timeout", default=None)
+
+
+@contextmanager
+def request_timeout(seconds):
+    """Temporarily bound HTTP request timeouts for the current context."""
+    token = _REQUEST_TIMEOUT.set(seconds)
+    try:
+        yield
+    finally:
+        _REQUEST_TIMEOUT.reset(token)
 
 
 def _is_link_or_reparse(info) -> bool:
@@ -274,7 +287,10 @@ class RemoteAgentXMcpClient:
         token = self._refresh_token()
         # HTTPConnection connects to a numeric address, ignores proxy settings
         # and never follows a redirect. Do not copy any browser headers.
-        conn = self._connection(self._host, self._port, timeout=5)
+        timeout = _REQUEST_TIMEOUT.get()
+        if timeout is None:
+            timeout = 5
+        conn = self._connection(self._host, self._port, timeout=timeout)
         headers = {"Authorization": "Bearer " + token, "Accept": "application/json"}
         try:
             body = None

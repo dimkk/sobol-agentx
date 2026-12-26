@@ -58,12 +58,14 @@ from .remote import (
     BackendUnavailable,
     RemoteAgentXMcpClient,
     read_token_file,
+    request_timeout,
 )
 from .runner import run
 from .runtime_state import ExplorerState, utc_now
 
 SNAPSHOT_SCHEMA_VERSION = "explorer_snapshot_v1"
 MAX_EXTERNAL_HEALTH_BYTES = 256 * 1024
+INITIAL_PROBE_TIMEOUT_SECONDS = 2.0
 
 
 def results():
@@ -222,6 +224,76 @@ def _normalized_probe_cooldown(cooldown_seconds):
     if not math.isfinite(value):
         return 60.0
     return max(0.0, value)
+
+
+def _normalized_probe_timeout(timeout_seconds):
+    if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)):
+        return INITIAL_PROBE_TIMEOUT_SECONDS
+    try:
+        value = float(timeout_seconds)
+    except OverflowError:
+        return INITIAL_PROBE_TIMEOUT_SECONDS
+    if not math.isfinite(value) or value <= 0:
+        return INITIAL_PROBE_TIMEOUT_SECONDS
+    return value
+
+
+def initial_probe_native_products(server, *, timeout_seconds=INITIAL_PROBE_TIMEOUT_SECONDS):
+    """Probe configured native live products on cold start without crashing startup."""
+    timeout = _normalized_probe_timeout(timeout_seconds)
+    degraded_ids = []
+    with server.lock:
+        targets = [
+            (key, factory, server.product_locks.get(key))
+            for key, factory in server.registry.items()
+            if getattr(factory, "backend_mode", None) == NATIVE
+            and server.product_locks.get(key) is not None
+        ]
+    for key, factory, gate in targets:
+        if not gate.acquire(blocking=False):
+            continue
+        try:
+            with server.lock:
+                if (
+                    server.product_locks.get(key) is not gate
+                    or server.registry.get(key) is not factory
+                ):
+                    continue
+            try:
+                with request_timeout(timeout):
+                    app = factory()
+                    agentx = discover(app)
+                    degraded = agentx.get("mode") == "DEGRADED_UNKNOWN"
+                    views = {
+                        "agentx": agentx,
+                        "baseline": discover(app, "baseline", native_spec=agentx),
+                    }
+            except Exception:
+                with server.lock:
+                    if server.product_locks.get(key) is not gate:
+                        continue
+                    server.discovery.pop(key, None)
+                    server.degraded.add(key)
+                if server.state:
+                    server.state.event("discovery_error", key)
+                degraded_ids.append(key)
+                continue
+            with server.lock:
+                if server.product_locks.get(key) is not gate:
+                    continue
+                server.discovery[key] = views
+                if degraded:
+                    server.degraded.add(key)
+                else:
+                    server.degraded.discard(key)
+                    server._degraded_probe_at.pop(key, None)
+            if degraded:
+                if server.state:
+                    server.state.event("discovery_degraded", key)
+                degraded_ids.append(key)
+        finally:
+            gate.release()
+    return degraded_ids
 
 
 def probe_degraded_native_products(server, *, cooldown_seconds=60.0, now_fn=time.monotonic):
@@ -1033,6 +1105,8 @@ def serve(
     release_sha=None,
     external_health_file=None,
     degraded_probe_interval=60.0,
+    initial_probe=True,
+    initial_probe_timeout=INITIAL_PROBE_TIMEOUT_SECONDS,
 ):
     if host not in {"127.0.0.1", "localhost"}:
         raise ValueError("Loopback only")
@@ -1171,6 +1245,8 @@ def serve(
             raise
     server.session_token = token
     server.current_token = current_token
+    if initial_probe:
+        initial_probe_native_products(server, timeout_seconds=initial_probe_timeout)
     interval = degraded_probe_interval
     if (
         interval is None

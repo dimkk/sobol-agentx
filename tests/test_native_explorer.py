@@ -262,7 +262,9 @@ def test_reject_redirects_and_invalid_native_json(backend, status, body):
 def test_health_is_local_and_secret_free(backend, monkeypatch, required):
     monkeypatch.delenv("AGENTX_EXPLORER_TOKEN", raising=False)
     token = secrets.token_hex(16) if required else None
-    with running(serve(port=0, shadowpacer_url=backend.url, api_token=token)) as server:
+    with running(
+        serve(port=0, shadowpacer_url=backend.url, api_token=token, initial_probe=False)
+    ) as server:
         listed = request(server, "/api/products")
         assert (
             next(p for p in listed if p["id"] == "shadowpacer_live")["last_discovery_mode"] is None
@@ -329,7 +331,7 @@ def test_native_scenario_criteria(backend):
 
 
 def test_product_contract_and_feedback(backend, capsys):
-    with running(serve(port=0, shadowpacer_url=backend.url)) as server:
+    with running(serve(port=0, shadowpacer_url=backend.url, initial_probe=False)) as server:
         products = {p["id"]: p["mode"] for p in request(server, "/api/products")}
         assert products["shadowpacer"] == "DETERMINISTIC_SANDBOX"
         assert products["shadowpacer_live"] == "LIVE_NATIVE_AGENTX"
@@ -814,7 +816,9 @@ def test_explorer_state_lifecycle(tmp_path, backend, monkeypatch):
     monkeypatch.setenv("AGENTX_EXPLORER_STATE_DIR", str(root))
     pidfile = root / "explorer.pid"
     log = root / "logs/explorer.jsonl"
-    with running(serve(port=0, registry_file=registry, shadowpacer_url=backend.url)) as server:
+    with running(
+        serve(port=0, registry_file=registry, shadowpacer_url=backend.url, initial_probe=False)
+    ) as server:
         identity = json.loads(pidfile.read_bytes())
         manifest = json.loads((root / "manifest.json").read_bytes())
         assert identity.items() <= manifest.items()

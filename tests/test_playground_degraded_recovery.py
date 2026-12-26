@@ -2,17 +2,25 @@
 
 import json
 import math
+import secrets
 import socket
 import threading
 import time
 from contextlib import contextmanager
 from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from playground import server as server_module
 from playground.discovery import SANDBOX
 from playground.remote import NATIVE
-from playground.server import probe_degraded_native_products, serve
+from playground.server import (
+    INITIAL_PROBE_TIMEOUT_SECONDS,
+    LiveProductSpec,
+    _normalized_probe_timeout,
+    probe_degraded_native_products,
+    serve,
+)
 
 
 @contextmanager
@@ -94,6 +102,7 @@ def test_degraded_native_recovers_through_probe(tmp_path, monkeypatch):
             registry={"native_live": native_factory()},
             state_dir=state,
             degraded_probe_interval=None,
+            initial_probe=False,
         )
     ) as server:
         # Healthy server: zero probe work.
@@ -138,6 +147,7 @@ def test_probe_cooldown_and_failures(monkeypatch):
             port=0,
             registry={"native_live": native_factory()},
             degraded_probe_interval=None,
+            initial_probe=False,
         )
     ) as server:
         with server.lock:
@@ -198,6 +208,7 @@ def test_probe_skips_locked_product_without_blocking(monkeypatch):
             port=0,
             registry={"native_live": native_factory()},
             degraded_probe_interval=None,
+            initial_probe=False,
         )
     ) as server:
         with server.lock:
@@ -220,6 +231,7 @@ def test_probe_does_not_reinsert_offboarded_product(monkeypatch):
             port=0,
             registry={"native_live": native_factory()},
             degraded_probe_interval=None,
+            initial_probe=False,
         )
     ) as server:
         with server.lock:
@@ -359,6 +371,7 @@ def test_probe_cooldown_edge_values(monkeypatch):
             port=0,
             registry={"native_live": native_factory()},
             degraded_probe_interval=None,
+            initial_probe=False,
         )
     ) as server:
         with server.lock:
@@ -518,3 +531,179 @@ def test_registry_reload_replace_race_clears_inflight_probe(tmp_path, monkeypatc
         assert "live_reg" not in server.discovery
         assert "live_reg" not in server.degraded
         assert "live_reg" not in server._degraded_probe_at
+
+
+def test_health_degraded_products_on_cold_start_unreachable(tmp_path, monkeypatch):
+    with serve(port=0, initial_probe=False) as unused:
+        dead_url = f"http://127.0.0.1:{unused.server_port}"
+    monkeypatch.setenv("COLD_START_TEST_TOKEN", secrets.token_hex(16))
+    state = tmp_path / "state"
+    with running(
+        serve(
+            port=0,
+            registry={},
+            live_products=[
+                LiveProductSpec(
+                    id="dead_live",
+                    url=dead_url,
+                    token_env="COLD_START_TEST_TOKEN",
+                )
+            ],
+            state_dir=state,
+            degraded_probe_interval=None,
+        )
+    ) as server:
+        # Before any /discover call, /health and /api/health report honest degradation.
+        assert request(server, "/health")["degraded_products"] == 1
+        assert request(server, "/api/health")["degraded_products"] == 1
+        assert "dead_live" in server.degraded
+        assert "dead_live" not in server._degraded_probe_at
+        row = request(server, "/api/products")[0]
+        assert row["registration_mode"] == NATIVE
+        assert row["effective_mode"] == "DEGRADED_UNKNOWN"
+        assert row["last_discovery_mode"] is None
+    events = [
+        json.loads(line)
+        for line in (state / "logs/explorer.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert any(
+        row["event"] == "discovery_error" and row.get("product") == "dead_live"
+        for row in events
+    )
+
+
+def test_health_degraded_products_on_cold_start_degraded_contract(tmp_path, monkeypatch):
+    control = {"mode": "DEGRADED_UNKNOWN"}
+    discover, calls = fake_discover(control)
+    monkeypatch.setattr("playground.server.discover", discover)
+    state = tmp_path / "state"
+    with running(
+        serve(
+            port=0,
+            registry={"native_live": native_factory()},
+            state_dir=state,
+            degraded_probe_interval=None,
+        )
+    ) as server:
+        assert calls == ["agentx", "baseline"]
+        assert health(server) == 1
+        row = request(server, "/api/products")[0]
+        assert row["effective_mode"] == "DEGRADED_UNKNOWN"
+        assert row["last_discovery_mode"] == "DEGRADED_UNKNOWN"
+    events = [
+        json.loads(line)
+        for line in (state / "logs/explorer.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert any(
+        row["event"] == "discovery_degraded" and row.get("product") == "native_live"
+        for row in events
+    )
+
+
+def test_health_degraded_products_on_cold_start_all_healthy(monkeypatch):
+    control = {"mode": "LIVE_NATIVE_AGENTX"}
+    discover, calls = fake_discover(control)
+    monkeypatch.setattr("playground.server.discover", discover)
+    with running(
+        serve(
+            port=0,
+            registry={
+                "native_a": native_factory(),
+                "native_b": native_factory(),
+                "sandbox_c": sandbox_factory(),
+            },
+            degraded_probe_interval=None,
+        )
+    ) as server:
+        # Both native products probed; sandbox skipped.
+        assert calls == ["agentx", "baseline", "agentx", "baseline"]
+        assert health(server) == 0
+        rows = {row["id"]: row for row in request(server, "/api/products")}
+        assert rows["native_a"]["effective_mode"] == "LIVE_NATIVE_AGENTX"
+        assert rows["native_a"]["last_discovery_mode"] == "LIVE_NATIVE_AGENTX"
+        assert rows["native_b"]["effective_mode"] == "LIVE_NATIVE_AGENTX"
+        assert rows["sandbox_c"]["last_discovery_mode"] is None
+
+
+def test_health_degraded_products_on_cold_start_recovers_via_probe(monkeypatch):
+    control = {"mode": "DEGRADED_UNKNOWN", "raise": True}
+    discover, calls = fake_discover(control)
+    monkeypatch.setattr("playground.server.discover", discover)
+    with running(
+        serve(
+            port=0,
+            registry={"native_live": native_factory()},
+            degraded_probe_interval=None,
+        )
+    ) as server:
+        assert health(server) == 1
+        assert "native_live" in server.degraded
+        assert "native_live" not in server._degraded_probe_at
+
+        control["raise"] = False
+        control["mode"] = "LIVE_NATIVE_AGENTX"
+        calls.clear()
+        assert probe_degraded_native_products(server) == ["native_live"]
+        assert calls == ["agentx", "baseline"]
+        assert health(server) == 0
+        row = request(server, "/api/products")[0]
+        assert row["effective_mode"] == "LIVE_NATIVE_AGENTX"
+        assert row["last_discovery_mode"] == "LIVE_NATIVE_AGENTX"
+        assert "native_live" not in server.degraded
+
+
+def test_cold_start_probe_timeout_bounds_hung_upstream(monkeypatch):
+    release = threading.Event()
+
+    class SlowHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            release.wait(timeout=3.0)
+
+        do_GET = do_POST
+
+    monkeypatch.setenv("COLD_START_SLOW_TOKEN", secrets.token_hex(16))
+    with running(ThreadingHTTPServer(("127.0.0.1", 0), SlowHandler)) as slow:
+        slow_url = f"http://127.0.0.1:{slow.server_port}"
+        started = time.monotonic()
+        try:
+            with running(
+                serve(
+                    port=0,
+                    registry={},
+                    live_products=[
+                        LiveProductSpec(
+                            id="slow_live",
+                            url=slow_url,
+                            token_env="COLD_START_SLOW_TOKEN",
+                        )
+                    ],
+                    degraded_probe_interval=None,
+                    initial_probe_timeout=0.15,
+                )
+            ) as server:
+                elapsed = time.monotonic() - started
+                assert elapsed < 1.5
+                assert health(server) == 1
+                assert "slow_live" in server.degraded
+        finally:
+            release.set()
+
+
+def test_cold_start_probe_handles_malformed_discovery_and_invalid_timeout(monkeypatch):
+    for bad in (None, True, False, 0, -1, float("nan"), float("inf"), float("-inf"), 10**400, "5"):
+        assert _normalized_probe_timeout(bad) == INITIAL_PROBE_TIMEOUT_SECONDS
+    assert _normalized_probe_timeout(0.25) == 0.25
+
+    monkeypatch.setattr("playground.server.discover", lambda app, *args, **kwargs: "not-a-dict")
+    with running(
+        serve(
+            port=0,
+            registry={"native_live": native_factory()},
+            degraded_probe_interval=None,
+        )
+    ) as server:
+        assert health(server) == 1
+        assert "native_live" in server.degraded
