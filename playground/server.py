@@ -238,9 +238,28 @@ def _normalized_probe_timeout(timeout_seconds):
     return value
 
 
+def _is_degraded_discovery(agentx):
+    if not isinstance(agentx, dict):
+        return True
+    mode = agentx.get("mode")
+    return not isinstance(mode, str) or mode == "DEGRADED_UNKNOWN" or mode.startswith("DEGRADED")
+
+
+def _mark_initial_probe_error(server, key, gate, degraded_ids):
+    with server.lock:
+        if server.product_locks.get(key) is not gate:
+            return
+        server.discovery.pop(key, None)
+        server.degraded.add(key)
+    if server.state:
+        server.state.event("discovery_error", key)
+    degraded_ids.append(key)
+
+
 def initial_probe_native_products(server, *, timeout_seconds=INITIAL_PROBE_TIMEOUT_SECONDS):
     """Probe configured native live products on cold start without crashing startup."""
     timeout = _normalized_probe_timeout(timeout_seconds)
+    deadline = time.monotonic() + timeout
     degraded_ids = []
     with server.lock:
         targets = [
@@ -259,24 +278,24 @@ def initial_probe_native_products(server, *, timeout_seconds=INITIAL_PROBE_TIMEO
                     or server.registry.get(key) is not factory
                 ):
                     continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                _mark_initial_probe_error(server, key, gate, degraded_ids)
+                continue
             try:
-                with request_timeout(timeout):
+                with request_timeout(remaining):
                     app = factory()
                     agentx = discover(app)
-                    degraded = agentx.get("mode") == "DEGRADED_UNKNOWN"
+                    if not isinstance(agentx, dict):
+                        _mark_initial_probe_error(server, key, gate, degraded_ids)
+                        continue
+                    degraded = _is_degraded_discovery(agentx)
                     views = {
                         "agentx": agentx,
                         "baseline": discover(app, "baseline", native_spec=agentx),
                     }
             except Exception:
-                with server.lock:
-                    if server.product_locks.get(key) is not gate:
-                        continue
-                    server.discovery.pop(key, None)
-                    server.degraded.add(key)
-                if server.state:
-                    server.state.event("discovery_error", key)
-                degraded_ids.append(key)
+                _mark_initial_probe_error(server, key, gate, degraded_ids)
                 continue
             with server.lock:
                 if server.product_locks.get(key) is not gate:
@@ -324,13 +343,15 @@ def probe_degraded_native_products(server, *, cooldown_seconds=60.0, now_fn=time
             try:
                 app = factory()
                 agentx = discover(app)
+                if not isinstance(agentx, dict):
+                    continue
                 views = {
                     "agentx": agentx,
                     "baseline": discover(app, "baseline", native_spec=agentx),
                 }
             except Exception:
                 continue
-            degraded = agentx.get("mode") == "DEGRADED_UNKNOWN"
+            degraded = _is_degraded_discovery(agentx)
             recovered_now = False
             with server.lock:
                 if server.product_locks.get(key) is not gate:
@@ -1246,7 +1267,11 @@ def serve(
     server.session_token = token
     server.current_token = current_token
     if initial_probe:
-        initial_probe_native_products(server, timeout_seconds=initial_probe_timeout)
+        try:
+            initial_probe_native_products(server, timeout_seconds=initial_probe_timeout)
+        except BaseException:
+            server.server_close()
+            raise
     interval = degraded_probe_interval
     if (
         interval is None
