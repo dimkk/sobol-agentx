@@ -50,6 +50,39 @@ def test_rejects_non_canonical_feedback_tool_name_when_enabled():
     assert any("agentx_report_feedback" in error.message for error in errors)
 
 
+def test_rejects_non_canonical_feedback_tool_name_without_action_when_enabled():
+    contract = _canonical_contract()
+    contract["feedback"]["tool_name"] = "vendor_submit_feedback"
+    del contract["feedback"]["action"]
+    errors = _assert_rejected(contract)
+    assert any("agentx_report_feedback" in error.message for error in errors)
+
+
+def test_rejects_non_canonical_feedback_action_only_when_enabled():
+    contract = _canonical_contract()
+    contract["feedback"]["action"] = "vendor_submit_feedback"
+    errors = _assert_rejected(contract)
+    assert any("agentx_report_feedback" in error.message for error in errors)
+
+
+def test_accepts_disabled_feedback_with_legacy_names_and_empty_categories():
+    contract = _canonical_contract()
+    contract["feedback"] = {
+        "enabled": False,
+        "tool_name": "vendor_submit_feedback",
+        "action": "vendor_submit_feedback",
+        "auto_report_on_run": False,
+        "categories": [],
+    }
+    Draft202012Validator(load_bundled_schema(SCHEMA_NAME)).validate(contract)
+    assert not validate_document(contract, SCHEMA_NAME).errors
+
+    contract["feedback"].pop("action")
+    contract["feedback"]["tool_name"] = "legacy_submit_feedback"
+    Draft202012Validator(load_bundled_schema(SCHEMA_NAME)).validate(contract)
+    assert not validate_document(contract, SCHEMA_NAME).errors
+
+
 def test_rejects_uppercase_or_non_standard_feedback_categories():
     contract = _canonical_contract()
     contract["feedback"]["categories"] = ["BUG", "WRONG_DATA", "MISSING_MECHANIC"]

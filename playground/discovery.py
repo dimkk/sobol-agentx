@@ -141,13 +141,35 @@ def _validate_evidence(catalog):
     verification = catalog.get("verification") or {}
     if "runtime_conformance" in verification:
         validate_runtime(verification["runtime_conformance"])
-    feedback = catalog.get("feedback") or {}
+    raw_feedback = catalog.get("feedback")
+    feedback = {} if raw_feedback is None else raw_feedback
+    if not isinstance(feedback, dict):
+        raise ValueError("Invalid feedback contract")
+    if "enabled" in feedback and type(feedback["enabled"]) is not bool:
+        raise ValueError("Invalid feedback contract: enabled must be a boolean.")
     fields = (*BINDINGS, "categories")
     if any(key in feedback for key in fields):
         rules = load_bundled_schema("agentx-contract.v2")["$defs"]["feedback"]["properties"]
         for key in fields:
             if key in feedback and validate_document(feedback[key], rules[key]).errors:
                 raise ValueError(f"Invalid feedback field {key}")
+    resolved_tool = None
+    if "tool_name" in feedback or "action" in feedback:
+        try:
+            resolved_tool = feedback_tool_name(feedback, TOOL_REPORT_FEEDBACK)
+        except ValueError as error:
+            raise ValueError(f"Invalid feedback tool_name: {error}") from None
+    if feedback.get("enabled") is True:
+        if ("tool_name" not in feedback and "action" not in feedback) or (
+            resolved_tool != TOOL_REPORT_FEEDBACK
+        ):
+            raise ValueError(
+                f"Feedback tool_name must be {TOOL_REPORT_FEEDBACK!r} when enabled"
+            )
+        if "categories" in feedback and not feedback["categories"]:
+            raise ValueError(
+                "Invalid feedback contract: categories must be non-empty when feedback is enabled."
+            )
     events = catalog.get("telemetry_events", [])
     if not isinstance(events, list) or any(
         validate_document(event, "telemetry-event").errors for event in events

@@ -15,7 +15,9 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
+import pytest
 from jsonschema import Draft202012Validator
+from playground.discovery import _validate_evidence
 from playground.remote import NATIVE
 from playground.server import serve
 
@@ -167,7 +169,7 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
             params = payload.get("params") or {}
             name = params.get("name")
             if name == TOOL_DISCOVER:
-                content = DISCOVER_RESULT
+                content = self.server.discover_result
             elif name == TOOL_SCENARIO_DETAIL:
                 content = SCENARIO_DETAIL_RESULT
             elif name == TOOL_REPORT_FEEDBACK:
@@ -220,7 +222,7 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
             return
         path = urlsplit(self.path).path
         if path == "/v1/agentx/contract":
-            self._send(200, CONTRACT)
+            self._send(200, self.server.contract)
         elif path == "/v1/agentx/scenarios":
             self._send(200, {"scenarios": SCENARIOS})
         else:
@@ -237,7 +239,7 @@ class _LoopbackHandler(BaseHTTPRequestHandler):
         elif path == "/v1/agentx/feedback":
             category = payload.get("category")
             summary = payload.get("summary")
-            if category not in CANONICAL_CATEGORIES or not isinstance(summary, str) or not summary:
+            if category not in self.server.categories or not isinstance(summary, str) or not summary:
                 self._send(
                     422,
                     _error_envelope("E_FEEDBACK_INVALID", "/feedback"),
@@ -258,9 +260,19 @@ def _receipt():
     }
 
 
+class _LoopbackServer(ThreadingHTTPServer):
+    contract = CONTRACT
+    discover_result = DISCOVER_RESULT
+    categories = CANONICAL_CATEGORIES
+
+
 @contextmanager
-def _loopback_backend():
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _LoopbackHandler)
+def _loopback_backend(*, contract=None, discover_result=None):
+    server = _LoopbackServer(("127.0.0.1", 0), _LoopbackHandler)
+    if contract is not None:
+        server.contract = contract
+    if discover_result is not None:
+        server.discover_result = discover_result
     thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
     thread.start()
     try:
@@ -284,6 +296,12 @@ def _running_explorer(server):
 
 
 def _explorer_request(server, path, body=None, status=200):
+    actual, _, payload = _explorer_call(server, path, body)
+    assert actual == status, payload
+    return payload
+
+
+def _explorer_call(server, path, body=None):
     conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
     headers = {"Content-Type": "application/json", "X-AgentX-Token": server.session_token}
     try:
@@ -294,10 +312,30 @@ def _explorer_request(server, path, body=None, status=200):
             headers,
         )
         response = conn.getresponse()
-        assert response.status == status, response.read()
-        return json.loads(response.read())
+        raw = response.read()
+        return response.status, response.getheader("Content-Type"), json.loads(raw)
     finally:
         conn.close()
+
+
+def _registry_file(path, port):
+    path.write_text(
+        json.dumps(
+            {
+                "products": [
+                    {
+                        "type": "live",
+                        "id": PRODUCT_ID,
+                        "url": f"http://127.0.0.1:{port}",
+                        "token_env": TOKEN_ENV,
+                        "display_name": "Loopback Live Product",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
 
 
 def _upstream_request(port, method, path, body=None, token=TOKEN):
@@ -384,7 +422,7 @@ def test_live_registry_full_explorer_conformance(tmp_path, monkeypatch):
             assert receipt["recorded"] is True
             assert receipt["sink"] == "loopback_memory"
 
-        # Direct MCP surface: discovery, scenario detail, report_feedback, prompts.
+        # Direct backend MCP surface (not Explorer-mediated): discovery, scenario detail, etc.
         status, _, raw = _upstream_request(
             port, "POST", "/v1/agentx/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
         )
@@ -430,7 +468,8 @@ def test_live_registry_full_explorer_conformance(tmp_path, monkeypatch):
         prompts = json.loads(raw)["result"]["prompts"]
         assert prompts[0]["name"] == "agentx_scenario_check_health"
 
-        # Failure path: missing Bearer token returns a schema-valid RFC 9457 envelope.
+        # Failure path (direct backend call): missing Bearer token returns a schema-valid
+        # AgentX error-envelope served as application/problem+json.
         status, content_type, raw = _upstream_request(
             port, "GET", "/v1/agentx/contract?detail=full", token=None
         )
@@ -440,3 +479,117 @@ def test_live_registry_full_explorer_conformance(tmp_path, monkeypatch):
         Draft202012Validator(load_bundled_schema(ERROR_SCHEMA)).validate(envelope)
         assert not validate_document(envelope, ERROR_SCHEMA).errors
         assert envelope["code"] == "E_UNAUTHORIZED"
+
+
+def test_explorer_rejects_non_canonical_enabled_feedback_contract(tmp_path, monkeypatch):
+    token_file = tmp_path / "upstream-token.txt"
+    token_file.write_text(TOKEN, encoding="utf-8")
+    monkeypatch.setenv(f"{TOKEN_ENV}_FILE", str(token_file))
+    monkeypatch.delenv(TOKEN_ENV, raising=False)
+
+    bad_contract = deepcopy(CONTRACT)
+    bad_contract["feedback"]["tool_name"] = "vendor_submit_feedback"
+    bad_contract["feedback"]["action"] = "vendor_submit_feedback"
+    bad_discover = deepcopy(DISCOVER_RESULT)
+    bad_discover["feedback"] = bad_contract["feedback"]
+
+    with _loopback_backend(contract=bad_contract, discover_result=bad_discover) as backend:
+        port = backend.server_port
+        registry_file = _registry_file(tmp_path / "registry.json", port)
+        with _running_explorer(
+            serve(
+                host="127.0.0.1",
+                port=0,
+                registry_file=registry_file,
+                api_token="explorer-conformance-token-0123456789",
+                initial_probe=False,
+            )
+        ) as server:
+            # Explorer-mediated /discover must fail closed on the non-canonical contract.
+            status, _, body = _explorer_call(server, f"/api/products/{PRODUCT_ID}/discover")
+            assert status == 400
+            assert body == {"error": "Invalid sandbox request"}
+            rows = {row["id"]: row for row in _explorer_request(server, "/api/products")}
+            assert rows[PRODUCT_ID]["mode"] == "DEGRADED_UNKNOWN"
+
+
+def test_explorer_mediated_invalid_feedback_category_rejected(tmp_path, monkeypatch):
+    token_file = tmp_path / "upstream-token.txt"
+    token_file.write_text(TOKEN, encoding="utf-8")
+    monkeypatch.setenv(f"{TOKEN_ENV}_FILE", str(token_file))
+    monkeypatch.delenv(TOKEN_ENV, raising=False)
+
+    with _loopback_backend() as backend:
+        port = backend.server_port
+        registry_file = _registry_file(tmp_path / "registry.json", port)
+        with _running_explorer(
+            serve(
+                host="127.0.0.1",
+                port=0,
+                registry_file=registry_file,
+                api_token="explorer-conformance-token-0123456789",
+                initial_probe=False,
+            )
+        ) as server:
+            # Explorer-mediated feedback rejects an uppercase category without a receipt.
+            status, _, body = _explorer_call(
+                server,
+                f"/api/products/{PRODUCT_ID}/feedback",
+                {"category": "BUG", "summary": "Invalid uppercase category"},
+            )
+            assert status == 503
+            assert body["ok"] is False
+            assert body["code"] == "BACKEND_UNAVAILABLE"
+            assert "receipt_id" not in body
+
+            # Direct backend call (Explorer forwarding already exercised above): confirms
+            # the backend negative feedback branch returns a schema-valid AgentX
+            # error-envelope as application/problem+json.
+            status, content_type, raw = _upstream_request(
+                port,
+                "POST",
+                "/v1/agentx/feedback",
+                {"category": "BUG", "summary": "Invalid uppercase category"},
+            )
+            assert status == 422
+            assert content_type.startswith("application/problem+json")
+            envelope = json.loads(raw)
+            Draft202012Validator(load_bundled_schema(ERROR_SCHEMA)).validate(envelope)
+            assert not validate_document(envelope, ERROR_SCHEMA).errors
+            assert envelope["code"] == "E_FEEDBACK_INVALID"
+
+
+def test_feedback_contract_fail_closed_shapes(tmp_path, monkeypatch):
+    token_file = tmp_path / "upstream-token.txt"
+    token_file.write_text(TOKEN, encoding="utf-8")
+    monkeypatch.setenv(f"{TOKEN_ENV}_FILE", str(token_file))
+    monkeypatch.delenv(TOKEN_ENV, raising=False)
+    bad_contract = deepcopy(CONTRACT)
+    bad_contract["feedback"]["categories"] = []
+    bad_discover = deepcopy(DISCOVER_RESULT)
+    bad_discover["feedback"] = bad_contract["feedback"]
+    with _loopback_backend(contract=bad_contract, discover_result=bad_discover) as backend:
+        registry_file = _registry_file(tmp_path / "registry.json", backend.server_port)
+        with _running_explorer(
+            serve(
+                host="127.0.0.1",
+                port=0,
+                registry_file=registry_file,
+                api_token="explorer-conformance-token-0123456789",
+                initial_probe=False,
+            )
+        ) as server:
+            status, _, body = _explorer_call(server, f"/api/products/{PRODUCT_ID}/discover")
+            assert status == 400
+            rows = {row["id"]: row for row in _explorer_request(server, "/api/products")}
+            assert rows[PRODUCT_ID]["mode"] == "DEGRADED_UNKNOWN"
+    bad_feedback = [
+        [],
+        False,
+        {"enabled": "true"},
+        {"enabled": False, "tool_name": TOOL_REPORT_FEEDBACK, "action": "vendor_submit_feedback"},
+        {"enabled": True},
+    ]
+    for payload in bad_feedback:
+        with pytest.raises(ValueError):
+            _validate_evidence({"feedback": payload})
