@@ -15,7 +15,9 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
+import pytest
 from jsonschema import Draft202012Validator
+from playground.discovery import _validate_evidence
 from playground.remote import NATIVE
 from playground.server import serve
 
@@ -540,9 +542,9 @@ def test_explorer_mediated_invalid_feedback_category_rejected(tmp_path, monkeypa
             assert body["code"] == "BACKEND_UNAVAILABLE"
             assert "receipt_id" not in body
 
-            # Direct backend call: the Explorer forwarding path reaches the backend's
-            # negative feedback branch, which returns a schema-valid AgentX error-envelope
-            # served as application/problem+json.
+            # Direct backend call (Explorer forwarding already exercised above): confirms
+            # the backend negative feedback branch returns a schema-valid AgentX
+            # error-envelope as application/problem+json.
             status, content_type, raw = _upstream_request(
                 port,
                 "POST",
@@ -555,3 +557,39 @@ def test_explorer_mediated_invalid_feedback_category_rejected(tmp_path, monkeypa
             Draft202012Validator(load_bundled_schema(ERROR_SCHEMA)).validate(envelope)
             assert not validate_document(envelope, ERROR_SCHEMA).errors
             assert envelope["code"] == "E_FEEDBACK_INVALID"
+
+
+def test_feedback_contract_fail_closed_shapes(tmp_path, monkeypatch):
+    token_file = tmp_path / "upstream-token.txt"
+    token_file.write_text(TOKEN, encoding="utf-8")
+    monkeypatch.setenv(f"{TOKEN_ENV}_FILE", str(token_file))
+    monkeypatch.delenv(TOKEN_ENV, raising=False)
+    bad_contract = deepcopy(CONTRACT)
+    bad_contract["feedback"]["categories"] = []
+    bad_discover = deepcopy(DISCOVER_RESULT)
+    bad_discover["feedback"] = bad_contract["feedback"]
+    with _loopback_backend(contract=bad_contract, discover_result=bad_discover) as backend:
+        registry_file = _registry_file(tmp_path / "registry.json", backend.server_port)
+        with _running_explorer(
+            serve(
+                host="127.0.0.1",
+                port=0,
+                registry_file=registry_file,
+                api_token="explorer-conformance-token-0123456789",
+                initial_probe=False,
+            )
+        ) as server:
+            status, _, body = _explorer_call(server, f"/api/products/{PRODUCT_ID}/discover")
+            assert status == 400
+            rows = {row["id"]: row for row in _explorer_request(server, "/api/products")}
+            assert rows[PRODUCT_ID]["mode"] == "DEGRADED_UNKNOWN"
+    bad_feedback = [
+        [],
+        False,
+        {"enabled": "true"},
+        {"enabled": False, "tool_name": TOOL_REPORT_FEEDBACK, "action": "vendor_submit_feedback"},
+        {"enabled": True},
+    ]
+    for payload in bad_feedback:
+        with pytest.raises(ValueError):
+            _validate_evidence({"feedback": payload})
