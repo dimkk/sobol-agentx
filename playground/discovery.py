@@ -142,12 +142,23 @@ def _validate_evidence(catalog):
     if "runtime_conformance" in verification:
         validate_runtime(verification["runtime_conformance"])
     feedback = catalog.get("feedback") or {}
+    if not isinstance(feedback, dict):
+        raise ValueError("Invalid feedback contract")
     fields = (*BINDINGS, "categories")
     if any(key in feedback for key in fields):
         rules = load_bundled_schema("agentx-contract.v2")["$defs"]["feedback"]["properties"]
         for key in fields:
             if key in feedback and validate_document(feedback[key], rules[key]).errors:
                 raise ValueError(f"Invalid feedback field {key}")
+    if feedback.get("enabled") is True:
+        try:
+            resolved_tool = feedback_tool_name(feedback, TOOL_REPORT_FEEDBACK)
+        except ValueError as error:
+            raise ValueError(f"Invalid feedback tool_name: {error}") from None
+        if resolved_tool != TOOL_REPORT_FEEDBACK:
+            raise ValueError(
+                f"Feedback tool_name must be {TOOL_REPORT_FEEDBACK!r} when enabled"
+            )
     events = catalog.get("telemetry_events", [])
     if not isinstance(events, list) or any(
         validate_document(event, "telemetry-event").errors for event in events
